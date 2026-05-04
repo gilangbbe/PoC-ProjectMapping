@@ -1,0 +1,39 @@
+version: 1
+server:
+  host: "127.0.0.1"
+  port: 8765
+video:
+  # Set device_index to an integer once the iPhone's Continuity Camera index is
+  # known on the target Mac. `null` means: auto-discover at startup by probing
+  # the first few indices via OpenCV.
+  device_index: null
+  input_width: 1280
+  input_height: 720
+  target_fps: 30
+  process_latest_frame_only: true
+inference:
+  enabled: true
+  device: "mps"          # "mps" | "cpu" | "cuda"
+  input_size: 640
+  confidence_threshold: 0.35
+  iou_threshold: 0.5
+  # Path is relative to repo root. When the file is missing OR `enabled` is
+  # false, the service falls back to the deterministic mock detector.
+  model_path: "models/yolov8n-seg.pt"
+postprocess:
+  min_area_px: 800
+  polygon_epsilon_ratio: 0.01
+  morph_kernel_px: 3
+  object_activation_frames: 2
+  object_lost_grace_frames: 5
+output:
+  map_update_rate_hz: 30
+  transport: "websocket"
+debug:
+  show_masks: false
+  record_latency: true
+  log_level: "INFO"
+calibration:
+  path: "config/calibration.yaml"
+game_rules:
+  path: "config/game_rules.yaml"

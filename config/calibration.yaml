@@ -1,0 +1,37 @@
+# Identity-default calibration. Replace via `tools/calibrate_projector.py`
+# before running projected gameplay. While `calibration_id` equals
+# `identity_default`, the vision service runs in uncalibrated debug mode and
+# the Unity client should refuse projected gameplay (per ProjectDocument §18).
+version: 1
+calibration_id: "identity_default"
+created_at: "2026-05-04T00:00:00Z"
+camera:
+  width: 1280
+  height: 720
+  lens_distortion_enabled: false
+  camera_matrix: null
+  distortion_coefficients: null
+projector:
+  width: 1920
+  height: 1080
+playfield:
+  units: normalized
+  origin: top_left
+  # Polygon in projector pixels describing the active play surface. The default
+  # spans the entire projector frame.
+  polygon_projector_px:
+    - [0, 0]
+    - [1920, 0]
+    - [1920, 1080]
+    - [0, 1080]
+homography:
+  # Maps camera pixels -> projector pixels. Identity by default. The inverse is
+  # computed at load time and not stored here.
+  camera_to_projector:
+    - [1.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0]
+    - [0.0, 0.0, 1.0]
+quality:
+  mean_reprojection_error_px: null
+  max_reprojection_error_px: null
+  num_markers: 0

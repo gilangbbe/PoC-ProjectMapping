@@ -1,0 +1,27 @@
+version: 1
+model_id: "yolov8n_seg_coco_default"
+base_model: "yolov8n-seg"
+trained_at: "2026-05-04"
+input_size: 640
+format: "pytorch"
+# Class IDs and labels follow Ultralytics' COCO indexing for the stock weights.
+# Replace with project-specific labels once a fine-tuned model is produced.
+classes:
+  - id: 73
+    label: book
+  - id: 41
+    label: cup
+  - id: 39
+    label: bottle
+  - id: 0
+    label: person
+  - id: 32
+    label: sports_ball
+metrics:
+  map50: null
+  map50_95: null
+  average_inference_ms: null
+notes: |
+  This file describes the *expected* model interface. The actual weights are
+  not committed; download via `tools/` once the model storage strategy is
+  decided (see Journal.md "Open questions").

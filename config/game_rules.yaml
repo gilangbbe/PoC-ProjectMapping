@@ -1,0 +1,35 @@
+version: 1
+# Class label -> game behaviour. Labels MUST match those produced by the
+# detector (see config/model.yaml). The mapper falls back to `unknown` when a
+# detected label is missing here.
+classes:
+  book:
+    game_type: platform
+    collider: solid
+    padding_px: 8
+    min_area_px: 1200
+  cup:
+    game_type: obstacle
+    collider: solid
+    padding_px: 12
+    min_area_px: 800
+  bottle:
+    game_type: obstacle
+    collider: solid
+    padding_px: 10
+    min_area_px: 800
+  person:
+    game_type: hazard
+    collider: trigger
+    padding_px: 20
+    min_area_px: 3000
+  sports_ball:
+    game_type: player
+    collider: trigger
+    padding_px: 6
+    min_area_px: 400
+  unknown:
+    game_type: obstacle
+    collider: solid
+    padding_px: 6
+    min_area_px: 1500

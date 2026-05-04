@@ -1,0 +1,2 @@
+[console_scripts]
+vision-service = vision_service.app:main
