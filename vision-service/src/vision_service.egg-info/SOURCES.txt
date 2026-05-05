@@ -17,6 +17,7 @@ src/vision_service.egg-info/entry_points.txt
 src/vision_service.egg-info/requires.txt
 src/vision_service.egg-info/top_level.txt
 tests/test_homography.py
+tests/test_integration_websocket.py
 tests/test_map_schema.py
 tests/test_mapper.py
 tests/test_polygon_simplification.py

@@ -33,7 +33,7 @@ public class DynamicColliderManager : MonoBehaviour
         {
             foreach (var obj in update.objects)
             {
-                if (obj.polygon_normalized == null || obj.polygon_normalized.Length < 3) continue;
+                if (obj.polygon_normalized_flat == null || obj.polygon_normalized_flat.Length < 6) continue;
                 seen.Add(obj.object_id);
                 var go = GetOrCreate(obj.object_id);
                 ApplyPolygon(go, obj);
@@ -79,19 +79,20 @@ public class DynamicColliderManager : MonoBehaviour
     private void ApplyPolygon(GameObject go, DetectedObject obj)
     {
         go.name = $"{obj.class_label}:{obj.object_id}";
-        var pts = new Vector2[obj.polygon_normalized.Length];
-        for (int i = 0; i < pts.Length; i++)
+        int n = obj.polygon_normalized_flat.Length / 2;
+        var pts = new Vector2[n];
+        for (int i = 0; i < n; i++)
         {
-            float nx = obj.polygon_normalized[i][0];
-            float ny = obj.polygon_normalized[i][1];
+            float nx = obj.polygon_normalized_flat[i * 2];
+            float ny = obj.polygon_normalized_flat[i * 2 + 1];
             pts[i] = new Vector2(nx * worldSize.x, (1f - ny) * worldSize.y);
         }
         var col = go.GetComponent<PolygonCollider2D>();
         col.points = pts;
 
         var lr = go.GetComponent<LineRenderer>();
-        lr.positionCount = pts.Length;
-        for (int i = 0; i < pts.Length; i++)
+        lr.positionCount = n;
+        for (int i = 0; i < n; i++)
         {
             lr.SetPosition(i, new Vector3(pts[i].x, pts[i].y, 0f));
         }

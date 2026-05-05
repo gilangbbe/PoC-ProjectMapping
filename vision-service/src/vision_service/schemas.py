@@ -49,6 +49,7 @@ class DetectedObject:
     bbox_camera_px: list[int]                         # [x, y, w, h]
     centroid_normalized: list[float]                  # [x, y] in [0, 1]
     polygon_normalized: list[list[float]]             # [[x, y], ...] in [0, 1]
+    polygon_normalized_flat: list[float] = field(default_factory=list)  # flat [x0,y0,x1,y1,...]; mirror of polygon_normalized for Unity JsonUtility
     velocity_normalized_per_s: list[float] = field(default_factory=lambda: [0.0, 0.0])
     age_frames: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)

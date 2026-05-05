@@ -50,7 +50,8 @@ public class DetectedObject
     public string collider;
     public int[] bbox_camera_px;
     public float[] centroid_normalized;
-    public float[][] polygon_normalized;     // NOTE: JsonUtility cannot deserialize this; consider using a custom parser if needed.
+    /// <summary>Flat [x0,y0,x1,y1,...] in normalized playfield coords.</summary>
+    public float[] polygon_normalized_flat;
     public float[] velocity_normalized_per_s;
     public int age_frames;
 }

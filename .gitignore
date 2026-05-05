@@ -1,0 +1,73 @@
+# ── macOS ────────────────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.cache/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# ── Model weights ─────────────────────────────────────────────────────────────
+# Keep README, ignore the actual binary weights
+models/*.pt
+models/*.onnx
+models/*.mlpackage
+models/*.mlmodel
+models/*.tflite
+models/*.engine
+
+# ── Datasets ─────────────────────────────────────────────────────────────────
+# Keep README, ignore run directories
+datasets/run_*/
+
+# ── Calibration ──────────────────────────────────────────────────────────────
+# Keep the identity placeholder; ignore measured calibrations committed locally
+# (uncomment if you want to track real calibrations in git instead)
+# config/calibration.yaml
+
+# ── Logs / runtime output ────────────────────────────────────────────────────
+*.log
+logs/
+
+# ── Unity ────────────────────────────────────────────────────────────────────
+unity-game/Library/
+unity-game/Temp/
+unity-game/Obj/
+unity-game/Builds/
+unity-game/UserSettings/
+unity-game/*.suo
+unity-game/*.sln.bak
+unity-game/*.user
+unity-game/.vs/
+unity-game/Packages/packages-lock.json
+
+# ── VS Code / JetBrains ──────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.code-workspace
+
+# ── Secrets / local overrides ────────────────────────────────────────────────
+.env
+.env.*
+*.secret

@@ -4,6 +4,52 @@ This document records key design decisions, deviations from [ProjectDocument.md]
 
 ---
 
+## 2026-05-04 — Phase 1 software-side complete; hardware items deferred
+
+### Changed
+
+- **Wire format** gained `polygon_normalized_flat: list[float]` on `DetectedObject` — a flat `[x0,y0,x1,y1,…]` mirror of `polygon_normalized`. Reason: Unity's `JsonUtility` cannot deserialise jagged arrays (`float[][]`). The nested form stays in the payload for tooling convenience; Unity reads only the flat one. This was called out in yesterday's Journal entry as the top blocker — now resolved without adding `Newtonsoft.Json` to the Unity project.
+- **Unity scaffolds** updated:
+  - `GameMapState.cs` `DetectedObject` now declares `polygon_normalized_flat: float[]` instead of jagged `float[][]`.
+  - `DynamicColliderManager.cs` reads pairs out of the flat array.
+  - New `DebugOverlay.cs` renders frame_id / map_id / latency / receive-side FPS / object count via `OnGUI`. Wired by referencing the same `GameMapState`.
+- **`tools/download_model.py`** wraps `ultralytics.YOLO(...)` so the operator can fetch `yolov8n-seg.pt` into `models/` with a single command, and prints a clear error if `ultralytics` isn't installed.
+- **End-to-end integration test** (`tests/test_integration_websocket.py`) drives the *real* FastAPI app through `TestClient.websocket_connect("/maps")`, asserts schema validity, confirms `MockDetector` produces objects, and enforces the Phase 1 throughput floor of 15 FPS. It also verifies `polygon_normalized_flat` is consistent with the nested form so the Unity contract can't drift silently. Added `httpx` to `[project.optional-dependencies].dev`.
+
+### Validated
+
+```bash
+cd vision-service && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest -q                            # → 22 passed in ~2.7 s
+```
+
+The integration test observed roughly 60 FPS of WebSocket throughput in the test harness on the dev Mac, well above the 15 FPS floor. Real-camera FPS will be lower and depends on iPhone framerate + YOLO inference cost — that measurement is reserved for the hardware items below.
+
+### Deferred to operator (hardware required)
+
+These Phase 1 items cannot be exercised from the agent context — they need a physical iPhone-as-Continuity-Camera, real YOLO weights, and a Unity Editor session. They are tracked as `[ ] (hardware)` in [`Roadmap.md`](Roadmap.md):
+
+- Confirm `cv2.VideoCapture` picks up the iPhone via the auto-discovery loop in `camera_input.py`. If not, set `video.device_index` explicitly in `config/runtime.yaml`.
+- `python tools/download_model.py` then run `python -m vision_service.app …` and confirm `/health` reports `detector: ultralytics-yolo`. Watch for MPS-related warnings on Apple Silicon.
+- Open the Unity project, drop the four scripts into a scene, hit Play, and verify `DynamicColliderManager` outlines real objects.
+- Manual end-to-end latency check: move an object and time the on-screen response. Target < 300 ms.
+
+### Why I held this line
+
+Tempting alternative: generate a `.unity` scene file directly. Rejected — Unity scene YAML is fragile, version-coupled, and easy to corrupt; a hand-written scene would likely cost more debugging time than just dropping the four MonoBehaviours into a scene manually. The README in `unity-game/` documents the steps.
+
+### What's next (handoff to Phase 2)
+
+Once the hardware items above are confirmed, Phase 2 (calibration + projection mapping) can begin:
+
+1. Build a Unity calibration scene that displays four numbered markers at known projector pixels (use `ProjectionCalibrationView.cs` as a starting point).
+2. Read off the corresponding camera-pixel positions from a still capture.
+3. Run `tools/calibrate_projector.py --pair … --camera 1280x720 --projector 1920x1080`.
+4. Confirm `/calibration` now reports a non-`identity_default` id and that the Unity scene refuses gameplay until the new id is loaded.
+
+---
+
 ## 2026-05-05 — Phase 0 finished, end-to-end mock pipeline online
 
 ### Changed

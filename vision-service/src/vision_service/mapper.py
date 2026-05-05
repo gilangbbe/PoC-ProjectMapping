@@ -71,6 +71,10 @@ def tracks_to_detected_objects(
         polygon_norm = camera_polygon_to_normalized_playfield(
             calibration, det.polygon_camera_px
         )
+        polygon_norm_flat: list[float] = []
+        for pt in polygon_norm:
+            polygon_norm_flat.append(float(pt[0]))
+            polygon_norm_flat.append(float(pt[1]))
         centroid_norm = list(
             camera_pixel_to_normalized_playfield(calibration, det.centroid_camera_px)
         )
@@ -99,6 +103,7 @@ def tracks_to_detected_objects(
                 ],
                 centroid_normalized=centroid_norm,
                 polygon_normalized=polygon_norm,
+                polygon_normalized_flat=polygon_norm_flat,
                 velocity_normalized_per_s=v_per_s,
                 age_frames=int(track.age_frames),
                 metadata={
