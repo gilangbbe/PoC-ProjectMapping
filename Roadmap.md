@@ -71,20 +71,57 @@ Goal: prove the full Mac-side pipeline works end-to-end, including a Unity scene
 - [x] **(hardware)** Build a minimal Unity scene wiring `GameMapState`, `VisionMapClient`, `DynamicColliderManager`, `DebugOverlay`
 - [x] **(hardware)** Verify moving an object updates a Unity collider in < 300 ms end-to-end
 
-## Phase 2 — Calibration and Projection Mapping
+## Phase 2 — Calibration, Foreground Segmentation & Memory Drop Loop
 
-- [ ] Implement projector calibration scene (Unity) showing ArUco/checkerboard markers
-- [ ] Implement `tools/calibrate_projector.py` end-to-end (detect → solve → write `calibration.yaml`)
-- [ ] Apply homography in `mapper.py` so polygons land in projector pixel space
+The first game is **Memory Drop**: a ball and a target spot spawn at random and are
+shown briefly. They are then hidden, and the player has a build window to physically
+arrange real-world objects on the surface. When the build window ends, the ball drops
+under real 2D physics and must land in the target. The vision pipeline only needs to
+distinguish *foreground* from *background* — class labels are not required.
+
+See [ProjectDocument.md §11.1](ProjectDocument.md) for the full state machine.
+
+### Workstream A — Calibration & projection mapping
+
+- [ ] Implement projector calibration scene (Unity) showing 4 numbered corner markers at known projector pixels (extend `ProjectionCalibrationView.cs`)
+- [ ] Drive `tools/calibrate_projector.py` end-to-end on real hardware (read camera-pixel positions → solve → write `calibration.yaml`)
+- [ ] Verify `mapper.py` polygons land in the right projector location during Build phase (visual check via `DynamicColliderManager` outlines)
 - [ ] Validate mean reprojection error < 8 px on the prototype rig
 
-## Phase 3 — Playable Game Prototype
+### Workstream B — Class-agnostic YOLO segmentation (+ background-subtraction fallback)
 
-- [ ] Define first game (2D arena collector) — design doc in `docs/`
-- [ ] Player entity + input model
-- [ ] Win/lose loop, scoring, restart
-- [ ] Visual feedback for detected objects
+- [x] YOLO backend (`UltralyticsYOLODetector`) collapses every detected mask to the single `platform` class so the game stays surface-independent
+- [x] Default `config/runtime.yaml` to `backend: yolo`; `background_subtraction` and `mock` available as opt-in fallbacks
+- [x] `BackgroundSubtractionDetector` retained as a CPU-only fallback for headless / no-GPU environments (gated by `inference.backend = background_subtraction`)
+- [x] `tools/capture_background.py` — writes `models/background_reference.png` from one camera frame (only required for the fallback backend)
+- [x] Collapse `config/game_rules.yaml` to a single `platform` rule (+ `unknown` fallback); update `MockDetector` and `mapper.py` accordingly
+- [x] Unit tests for the fallback diff/threshold/contour pipeline (`tests/test_background_subtraction.py`)
+- [ ] **(hardware)** Run YOLOv8-seg on real iPhone frames with `device: mps` and confirm class-agnostic platform extraction is stable under projector light
+- [ ] **(hardware, optional)** Capture a background plate to validate the fallback backend on the same rig
+
+### Workstream C — Memory Drop game loop in Unity
+
+- [x] `GamePhaseController.cs` — Idle → Memorize → Build → Drop → Result state machine with configurable timings
+- [x] `BallController.cs` — Rigidbody2D circle; spawned at memorized position at Drop start; reports landing
+- [x] `TargetZone.cs` — trigger collider that records hits; rendered only during Memorize/Result
+- [x] `PlayfieldRandomizer.cs` — random spawns with min-distance constraint and optional seed
+- [x] Extend `DynamicColliderManager.cs` with `freezeUpdates` flag so the level is stable during Drop
+- [x] HUD: phase name, countdown, last result (extend `DebugOverlay.cs` or new `GameHud.cs`)
+- [ ] **(hardware)** Play a full round end-to-end on the projector rig: WIN or MISS resolves correctly
+
+### Exit criteria for Phase 2
+
+- A foreground object on the play surface is highlighted at the correct projected location during Build phase.
+- A full Memory Drop round can be played end-to-end and resolves WIN or MISS correctly.
+- All vision-service unit tests still pass, including the new background-subtraction tests.
+
+## Phase 3 — Memory Drop Polish
+
+- [ ] Visual polish: ball trail, target glow pulse, win/miss VFX
+- [ ] Score across multiple rounds + restart flow
+- [ ] Difficulty progression (shorter Memorize, longer required ball-to-target distance)
 - [ ] Calibration/debug toggle in-game
+- [ ] Sound effects
 
 ## Phase 4 — Optimization and Robustness
 

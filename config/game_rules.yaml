@@ -1,35 +1,35 @@
-version: 1
-# Class label -> game behaviour. Labels MUST match those produced by the
-# detector (see config/model.yaml). The mapper falls back to `unknown` when a
-# detected label is missing here.
+version: 2
+# Memory Drop only needs one game role: every foreground region is a solid
+# platform the ball can collide with. The detector emits class_label="platform"
+# for every region; we keep the dispatch table here (instead of hard-coding the
+# behaviour in the mapper) so a future game can bring back per-class rules
+# without touching code.
+#
+# `unknown` is required as the safety fallback whenever the active detector
+# emits a label that is not listed below — see GameRules.__init__.
 classes:
-  book:
+  platform:
     game_type: platform
     collider: solid
-    padding_px: 8
-    min_area_px: 1200
-  cup:
-    game_type: obstacle
-    collider: solid
-    padding_px: 12
-    min_area_px: 800
-  bottle:
-    game_type: obstacle
-    collider: solid
-    padding_px: 10
-    min_area_px: 800
-  person:
-    game_type: hazard
-    collider: trigger
-    padding_px: 20
-    min_area_px: 3000
-  sports_ball:
-    game_type: player
-    collider: trigger
     padding_px: 6
-    min_area_px: 400
+    min_area_px: 800
   unknown:
-    game_type: obstacle
+    game_type: platform
     collider: solid
     padding_px: 6
-    min_area_px: 1500
+    min_area_px: 800
+
+# Memory Drop game parameters. Unity reads these via `/config` (or its own
+# copy) so the same RNG seed and timings can be shared by the vision-service
+# replay tools and the game runtime.
+memory_drop:
+  memorize_seconds: 3.0
+  build_seconds: 15.0
+  drop_timeout_seconds: 10.0
+  result_seconds: 3.0
+  ball_radius_normalized: 0.025
+  target_radius_normalized: 0.05
+  min_spawn_distance_normalized: 0.4
+  ball_spawn_y_range_normalized: [0.05, 0.30]
+  target_spawn_y_range_normalized: [0.65, 0.92]
+  rng_seed: null   # null => non-deterministic; set an int for reproducible rounds

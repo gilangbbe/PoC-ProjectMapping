@@ -13,13 +13,34 @@ video:
   process_latest_frame_only: true
 inference:
   enabled: true
-  device: "mps"          # "mps" | "cpu" | "cuda"
+  # Detector backend to load on startup.
+  #   "yolo"                   — default. Ultralytics YOLOv8-seg run as a
+  #     class-agnostic foreground segmenter: every detected mask is collapsed
+  #     to a single `platform` class so the game stays surface-independent.
+  #     Needs `pip install -e ".[yolo]"` and a weights file at `model_path`.
+  #   "background_subtraction" — fallback / debugging backend. Diffs each
+  #     frame against a pinned reference image and treats foreground regions
+  #     as platforms. Works without ML weights but requires a static camera
+  #     and a captured reference plate.
+  #   "mock"                   — deterministic synthetic detector for tests.
+  backend: "yolo"
+  device: "mps"          # "mps" | "cpu" | "cuda" — used by the YOLO backend
   input_size: 640
   confidence_threshold: 0.35
   iou_threshold: 0.5
-  # Path is relative to repo root. When the file is missing OR `enabled` is
-  # false, the service falls back to the deterministic mock detector.
+  # Path is relative to repo root. Used by the YOLO backend. When the
+  # file is missing OR `enabled` is false, the service falls back to
+  # MockDetector regardless of `backend`.
   model_path: "models/yolov8n-seg.pt"
+  background_subtraction:
+    # Reference frame captured by `tools/capture_background.py`.
+    reference_path: "models/background_reference.png"
+    # 0..255 absolute-difference threshold on the grayscale channel.
+    fg_threshold: 25
+    # Closing kernel size used to fill projector flicker / shadow gaps.
+    morph_kernel_px: 5
+    # Optional blur applied to both reference and live frames before diffing.
+    blur_kernel_px: 5
 postprocess:
   min_area_px: 800
   polygon_epsilon_ratio: 0.01

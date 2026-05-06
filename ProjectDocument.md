@@ -2,11 +2,18 @@
 
 ## 1. Project Overview
 
-This project develops an interactive game system that turns real-world physical objects into live game elements using machine learning-based object detection, instance segmentation, semantic segmentation, and projection mapping.
+This project develops an interactive game system that turns real-world physical objects into live game elements using foreground/background segmentation and projection mapping.
 
-The system uses an iPhone as a system webcam via Apple's Continuity Camera feature, delivering live frames directly to a macOS application on the MacBook with no separate iOS app required. The MacBook application performs real-time computer vision inference, converts detected objects and segmented regions into a structured game map, and projects the resulting game environment onto a physical surface through a projector. Real-world objects can become obstacles, platforms, targets, boundaries, hazards, portals, or interactive zones depending on their class, shape, position, and configured game rules.
+The system uses an iPhone as a system webcam via Apple's Continuity Camera feature, delivering live frames directly to a macOS application on the MacBook with no separate iOS app required. The MacBook application performs real-time **class-agnostic instance segmentation** with a YOLOv8-seg model — every detected mask, regardless of its underlying class, is treated as a single ``platform`` region. The resulting platforms are converted into a structured game map and projected onto a physical surface through a projector. Any real-world object placed on the play surface becomes a solid platform that the in-game ball can roll, bounce, and rest on, *whatever the object actually is* — the model only needs to know it is foreground.
 
-The core idea is to transform any physical tabletop, floor, wall, or play surface into a playable adaptive game field in real time. The physical environment becomes the level editor, and the projected game reacts as objects are added, removed, moved, or rotated.
+The target game ("Memory Drop") is a single-ball, single-target physics puzzle:
+
+1. A ball spawn position and a target spot are picked at random on the playfield and shown briefly so the player can memorize them.
+2. The ball and target are then hidden, and the player has a fixed window to physically arrange real-world objects (books, blocks, cups, anything opaque) on the surface to build a path or ramp from the remembered ball position toward the remembered target.
+3. When the build window ends, the ball spawns at its memorized position with real 2D physics and falls/rolls under gravity. It interacts with colliders that mirror the player's physical platforms.
+4. The round is won if the ball comes to rest inside (or passes through) the target spot.
+
+The core idea is to make the physical environment a live, dynamic part of game physics. Class-level object recognition is **not required** for this game — the only thing the vision pipeline must answer is "which pixels are background (empty surface) vs foreground (a physical object the ball can collide with)".
 
 This document is intended to be a technical reference for human developers and AI coding agents working on the project. It defines the target architecture, implementation details, module responsibilities, data contracts, recommended technology stack, calibration method, performance targets, testing approach, and phased delivery plan.
 
@@ -15,35 +22,37 @@ This document is intended to be a technical reference for human developers and A
 ### 2.1 Primary Goals
 
 - Capture a low-latency live video feed from an iPhone camera.
-- Run object detection and segmentation on the MacBook in near real time.
-- Convert segmentation outputs into stable game-ready geometry.
-- Map real-world object geometry into projected game coordinates.
-- Render an interactive game through Unity onto a projector-aligned surface.
-- Update gameplay dynamically when objects move, appear, or disappear.
-- Keep end-to-end response latency close to or below 100 ms where possible.
+- Run **foreground/background segmentation** on the MacBook in near real time (no class labels required).
+- Convert foreground masks into stable platform polygons.
+- Map platform geometry into projected game coordinates via a calibrated camera→projector homography.
+- Render the Memory Drop game through Unity onto the projector-aligned surface.
+- Drive the game's state machine (Memorize → Build → Drop → Result) from Unity, snapshotting the platform map at the start of the Drop phase so physics is deterministic for the round.
+- Keep end-to-end response latency close to or below 100 ms during the Build phase so the player sees their physical changes mirrored in real time.
 
 ### 2.2 Prototype Goals
 
-The first working prototype should prove the full loop:
+The first working prototype should prove the full loop end-to-end with the Memory Drop game:
 
 1. iPhone acts as a system webcam and captures the physical play surface via Continuity Camera.
 2. Vision service reads frames directly from the camera input module on the MacBook.
-3. Vision service detects and segments objects.
-4. Segmented masks are simplified into polygons.
-5. Polygons are transformed into projector/game coordinates.
-6. Unity receives those polygons and creates colliders or interactive zones.
-7. Projector displays gameplay that visibly reacts to object changes.
+3. A reference background frame of the empty playfield is captured once at the start of the session.
+4. Each live frame is differenced against the background; the result is a binary foreground mask.
+5. Foreground masks are cleaned and simplified into platform polygons.
+6. Polygons are transformed from camera pixels into projector/playfield coordinates via the calibrated homography.
+7. Unity receives the polygons, generates `PolygonCollider2D` platforms, and runs the Memory Drop state machine.
+8. The projector visibly reacts: highlights during Memorize, hides during Build, drops the ball during Drop, and shows the result outcome.
 
 ### 2.3 Non-Goals for the First Prototype
 
-- Perfect recognition of every possible object.
+- Class-level object recognition (book vs cup vs bottle, etc.). Foreground vs background is enough.
+- Per-object game semantics. Every foreground region is a `platform`.
+- Tracking object identity across long occlusions. The Build-phase snapshot is what matters.
 - Full multiplayer support.
 - Cloud processing.
 - Production-grade iOS app distribution.
-- Complex game content pipeline.
 - Support for many projectors or cameras at once.
 
-The first version should prioritize a reliable end-to-end technical proof over visual polish or broad object coverage.
+The first version should prioritize a reliable end-to-end technical proof of the Memory Drop loop over visual polish or broad object coverage.
 
 ## 3. Recommended Technology Stack
 
@@ -62,21 +71,21 @@ The first version should prioritize a reliable end-to-end technical proof over v
 | Layer | Recommended Technology | Notes |
 | --- | --- | --- |
 | Camera input | macOS Continuity Camera, OpenCV `VideoCapture`, AVFoundation | iPhone selected as system webcam device, captured directly on Mac with no iOS app |
-| ML inference | YOLO segmentation model, PyTorch MPS, Core ML, or ONNX Runtime | Start with YOLOv8n-seg or similar lightweight model |
+| Foreground segmentation | YOLOv8-seg (Ultralytics) run class-agnostically; every mask collapses to a single `platform` class | Optional OpenCV background-subtraction backend kept as a CPU-only fallback |
 | Vision post-processing | Python, OpenCV, NumPy | Mask cleanup, contour extraction, polygon simplification |
 | Calibration | OpenCV homography, ArUco markers or checkerboard | Maps camera pixels to projector pixels |
-| Game engine | Unity | Receives maps, creates gameplay objects, renders projector output |
-| Data transport | WebSocket for structured data, UDP optional for fast updates | Sends game map updates from vision service to Unity |
-| Configuration | YAML or JSON config files | Stores model, calibration, rules, and runtime settings |
+| Game engine | Unity (2D physics: `Rigidbody2D`, `PolygonCollider2D`) | Runs the Memory Drop state machine, generates colliders, simulates ball |
+| Data transport | WebSocket for structured data, UDP optional for fast updates | Sends platform-map updates from vision service to Unity |
+| Configuration | YAML or JSON config files | Stores backend, calibration, rules, and runtime settings |
 
 ### 3.3 MVP Stack Decision
 
 For fastest implementation, use this stack first:
 
-- Camera input: iPhone connected via USB using macOS Continuity Camera, accessed with `cv2.VideoCapture(device_index)` in Python. No separate iOS app is required.
-- Vision service: Python service using OpenCV, Ultralytics YOLO segmentation, NumPy, FastAPI, and WebSockets.
-- Game engine: Unity with a C# WebSocket client.
-- Calibration: Python/OpenCV calibration script that outputs `calibration.yaml`.
+- Camera input: iPhone connected via USB using macOS Continuity Camera, accessed with `cv2.VideoCapture(device_index)` in Python.
+- Vision service: Python service using OpenCV, NumPy, FastAPI, and WebSockets. Default detector is **YOLOv8-seg run as a class-agnostic foreground segmenter** — the model runs end-to-end but every detected mask is collapsed to a single `platform` class so the game stays surface-independent. An OpenCV background-subtraction backend is retained as a CPU-only fallback for headless / no-GPU environments.
+- Game engine: Unity with a C# WebSocket client and a `GamePhaseController` driving the Memorize/Build/Drop/Result state machine.
+- Calibration: Python/OpenCV calibration script that outputs `calibration.yaml`; a separate background-capture step writes `models/background_reference.png`.
 - Data format: JSON during development, MessagePack or FlatBuffers later if JSON becomes a bottleneck.
 
 ## 4. System Architecture
@@ -125,26 +134,31 @@ Implementation notes:
 
 Responsibilities:
 
-- Load the object detection and segmentation model.
-- Run inference on each selected frame.
-- Return class labels, confidence scores, bounding boxes, masks, and optional embeddings.
-- Support configurable inference size and confidence thresholds.
-- Use acceleration when available.
+- Run YOLOv8-seg on every frame and remap every detected instance mask to the single `platform` class. Per-class identity is intentionally discarded so the game can be played on arbitrary surfaces — books, hands, blocks, clutter — without curating a class list.
+- Convert each instance mask polygon into a `Detection` record labelled `platform`.
+- Optionally fall back to a pure-CPU background-subtraction backend (pinned empty-playfield reference frame, OpenCV absolute-difference) when no GPU/MPS is available, no model weights are present, or when running headless tests.
+- Support configurable input size and thresholds.
+- Use acceleration when available (the YOLO backend uses PyTorch MPS on Apple Silicon; the background-subtraction backend is CPU-only).
 
-Recommended model path:
+Backend selection (`inference.backend` in `runtime.yaml`):
 
-1. Start with a lightweight instance segmentation model such as YOLOv8n-seg or YOLOv8s-seg.
-2. Fine-tune on project-specific objects if generic classes are not reliable.
-3. Convert the chosen model to Core ML or ONNX after the prototype is stable.
-4. Benchmark PyTorch MPS, Core ML, and ONNX Runtime on the target MacBook.
+- `yolo` (**default**): Ultralytics YOLOv8-seg, class-agnostic. Every detected mask is relabelled `platform`. Requires `pip install -e ".[yolo]"` and a weights file.
+- `background_subtraction`: pure OpenCV diff against a stored reference frame. Used as a fallback when ML weights / GPU are unavailable.
+- `mock`: synthetic moving polygon for tests and headless CI.
 
-Model output requirements:
+Reference frame lifecycle (background-subtraction backend only):
 
-- Object class ID and class label.
-- Detection confidence.
+1. The operator runs `tools/capture_background.py` with the playfield empty.
+2. The reference frame is saved to `models/background_reference.png` and its path is stored in `runtime.yaml`.
+3. On startup, if the operator selects the background-subtraction backend, the service loads the reference; if missing, the service logs a warning and falls back to `MockDetector`.
+
+Detector output requirements (per detection):
+
+- Class label `platform` (always; class id is unused but kept at `0` for schema stability).
+- A confidence score derived from foreground area / mask coverage.
 - Bounding box in camera pixel coordinates.
-- Binary or polygon mask in camera pixel coordinates.
-- Optional per-object tracking ID.
+- Polygon (simplified contour) in camera pixel coordinates.
+- Optional per-region tracking ID assigned downstream by `tracking.py`.
 
 #### 4.2.3 Vision Post-Processing Module
 
@@ -481,33 +495,40 @@ Recommended development endpoints:
 }
 ```
 
-## 8. Machine Learning Implementation Details
+## 8. Segmentation Implementation Details
 
 ### 8.1 Detection Strategy
 
-The first prototype should use instance segmentation because it gives both object identity and object shape. Semantic segmentation can be added later for region-level understanding, such as floor, wall, table, hand, or background.
+Memory Drop only needs to know *where* foreground objects are, not *what* they are. The prototype therefore uses **YOLOv8-seg run as a class-agnostic instance segmenter**: the model runs end-to-end (so it generalises to arbitrary surfaces and lighting without a captured reference plate) but every detected instance mask is relabelled `platform` before leaving the inference layer. A pure-CPU background-subtraction backend is retained as a fallback for environments without GPU/MPS or without model weights.
 
-Recommended first model:
+Default backend (YOLOv8-seg, class-agnostic):
 
-- `YOLOv8n-seg` for fastest early testing.
-- `YOLOv8s-seg` if accuracy is too low and performance allows it.
+- `YOLOv8n-seg` for fastest early testing; `YOLOv8s-seg` if accuracy proves limiting.
 - Input size: start at 640 pixels, benchmark 320/480/640.
-- Confidence threshold: start at `0.35`, tune per class.
+- Confidence threshold: start at `0.35`.
 - IoU threshold: start at `0.5`.
+- Every returned `Result.boxes` / `Result.masks` pair is collapsed to `class_id = 0`, `class_label = "platform"` regardless of the COCO class the model assigned. The model's class head is treated purely as an objectness signal.
+- Confidence and mask quality come straight from the model's per-instance confidence.
+
+Fallback backend (background subtraction):
+
+- Convert both the live frame and the reference frame to grayscale.
+- Compute `|live - reference|`.
+- Threshold at `inference.background_subtraction.fg_threshold` (default `25` on a 0–255 scale).
+- Apply morphological close → open with `morph_kernel_px` to remove shadow noise and projector flicker.
+- Drop connected components below `postprocess.min_area_px`.
+- Each surviving component becomes one detection labelled `platform` with `class_id = 0`.
+- Selected by setting `inference.backend: "background_subtraction"` in `runtime.yaml`. Useful when no GPU/MPS is available or when debugging the rest of the pipeline without ML latency.
 
 ### 8.2 Segmentation Classes
 
-Initial useful object classes:
+For the Memory Drop prototype there is exactly **one** game-relevant class: `platform`. Every foreground region is treated as a solid 2D collider regardless of its real-world identity. This deliberately removes a large category of bugs (mis-classification flipping a region from platform to hazard mid-round) and lets us ship without curating a per-class dataset.
 
-- `book`: platform or wall.
-- `cup`: obstacle or tower.
-- `bottle`: obstacle.
-- `box`: platform, wall, or target.
-- `person` or `hand`: hazard, cursor, or ignored region.
-- `sports ball`: player object or dynamic object.
-- `unknown`: fallback obstacle when class confidence is low but mask quality is usable.
+The YOLO backend still *runs* with its full COCO label set internally — we just discard the class id at the boundary. This means:
 
-For a custom game, create a project-specific dataset with the exact physical props the game expects.
+- We benefit from the COCO model's generalisation across many object types out of the box.
+- We do not need to fine-tune the model for the prototype.
+- A future game that wants class semantics can re-introduce them with a one-line change in the YOLO backend (stop collapsing `class_id`) and a corresponding `game_rules.yaml` table; the wire schema already carries `class_label`.
 
 ### 8.3 Training and Fine-Tuning Plan
 
@@ -689,30 +710,35 @@ Suggested thresholds:
 
 ## 11. Game Design and Mechanics
 
-### 11.1 First Game Prototype
+### 11.1 The First Game: Memory Drop
 
-The first game should be simple enough to validate the technology.
+Memory Drop is a single-ball, single-target physics puzzle that exercises every part of the pipeline.
 
-Recommended prototype: projected 2D arena game.
+State machine (owned by Unity, see [`unity-game/Assets/Scripts/GamePhaseController.cs`](unity-game/Assets/Scripts/GamePhaseController.cs)):
 
-- Player: projected digital character or ball.
-- Physical objects: become walls, platforms, hazards, or targets.
-- Goal: collect projected items or reach an exit while avoiding hazards.
-- Interaction: moving physical objects changes the level layout.
-- Win condition: reach target, survive timer, or collect all items.
+| Phase       | Duration (configurable) | Vision behaviour                               | Unity behaviour                                                             |
+| ----------- | ----------------------- | ---------------------------------------------- | --------------------------------------------------------------------------- |
+| `Idle`      | until player starts     | streams platforms continuously                 | shows title / "press space" prompt                                          |
+| `Memorize`  | 3 s                     | streams platforms continuously (debug only)    | randomly picks ball spawn + target spot, projects them brightly, no physics |
+| `Build`     | 15 s                    | streams platforms continuously (live preview)  | hides ball/target, projects countdown + faint outlines of detected platforms|
+| `Drop`      | up to 10 s              | snapshots last platform map; updates frozen    | spawns ball with `Rigidbody2D` + gravity at memorized position; runs physics|
+| `Result`    | 3 s                     | streams platforms continuously                 | reveals target spot; "WIN" if ball entered the trigger, otherwise "MISS"     |
+
+Spawn rules:
+
+- Ball spawn is sampled uniformly inside the upper third of the normalized playfield.
+- Target spot is sampled uniformly inside the lower third, with a minimum normalized distance from the ball spawn (default `0.4`) so the puzzle is non-trivial.
+- A configurable RNG seed in `config/game_rules.yaml` makes rounds reproducible during development.
 
 ### 11.2 Object-to-Game Mapping
 
-Objects should be mapped through configuration, not hardcoded in Unity.
+With the Memory Drop game, every detected foreground region maps to the same game role:
 
-Examples:
+- Foreground region -> `platform` (solid 2D collider, configurable bounciness/friction).
+- Empty projected region -> empty space the ball falls through.
+- No hazards, no portals, no class-specific behaviours in this game.
 
-- Book -> platform or wall.
-- Cup -> circular obstacle.
-- Bottle -> tower obstacle.
-- Box -> wall or target zone.
-- Hand -> temporary hazard or ignored object.
-- Empty projected region -> walkable area.
+Game-rule remapping is a single edit to `config/game_rules.yaml` if a future game brings back per-class behaviour.
 
 ### 11.3 Collider Generation
 
@@ -721,11 +747,12 @@ Unity should generate colliders from normalized polygons.
 Rules:
 
 - Clamp polygons to the playfield bounds.
-- Reject invalid polygons.
-- Simplify polygons before collider creation.
+- Reject invalid polygons (`< 3` points after simplification, area below threshold).
+- Simplify polygons before collider creation (already done by the vision service).
 - Apply collider padding in the mapper where possible.
 - Use object pooling to avoid allocation spikes.
 - Update colliders only when geometry changes enough to matter.
+- During the `Drop` phase, the `DynamicColliderManager` enters "frozen" mode: incoming map updates are buffered but not applied so the ball sees a stable level.
 
 ### 11.4 Gameplay Stability Rules
 
@@ -735,7 +762,7 @@ To prevent jittery gameplay:
 - Keep colliders alive briefly when detections flicker.
 - Use visual interpolation for projected object highlights.
 - Separate debug visualization from gameplay colliders.
-- Allow a calibration/debug mode where game physics is paused.
+- The Build phase tolerates flicker; the Drop phase uses a frozen snapshot so any flicker is irrelevant to physics.
 
 ## 12. Configuration Files
 
@@ -872,38 +899,59 @@ Exit criteria:
 - Moving an object in front of the camera updates a Unity collider.
 - Unity gameplay reacts to that collider.
 
-### Phase 2: Calibration and Projection Mapping
+### Phase 2: Calibration, Foreground Segmentation, and the Memory Drop Loop
 
-Goal: Align camera detections with projector output.
+Goal: Align camera detections with the projector, swap the detector for foreground/background segmentation, and stand up a playable Memory Drop round.
 
-Tasks:
+This phase is split into three workstreams that can proceed in parallel.
 
-- Implement marker projection view.
+**Workstream A — Calibration & projection mapping** (unchanged from the original plan):
+
+- Implement marker projection view in Unity.
 - Detect markers in camera frame.
-- Compute homography.
-- Save and load calibration file.
+- Compute homography via `tools/calibrate_projector.py`.
+- Save and load `calibration.yaml`.
 - Transform polygons into projector/playfield coordinates.
+- Validate mean reprojection error below 8 px.
 
-Exit criteria:
+**Workstream B — Foreground segmentation backend**:
 
-- A detected physical object is highlighted in the correct projected location.
-- Mean reprojection error is below the chosen threshold.
+- Add `BackgroundSubtractionDetector` to `vision-service`, gated by `inference.backend = background_subtraction`.
+- Add `tools/capture_background.py` to record `models/background_reference.png` from the live camera.
+- Add unit tests for the diff/threshold/contour pipeline against a synthetic reference.
+- Default `runtime.yaml` to the new backend; YOLO becomes opt-in.
+- Collapse `game_rules.yaml` to a single `platform` rule (with `unknown` still defined as the safety fallback).
 
-### Phase 3: Playable Game Prototype
+**Workstream C — Memory Drop game loop in Unity**:
 
-Goal: Create an engaging playable demo.
+- Add `GamePhaseController` (state machine: Idle → Memorize → Build → Drop → Result).
+- Add `BallController` (Rigidbody2D + circle collider + win-trigger callback).
+- Add `TargetZone` (trigger collider that records hits and renders the target highlight).
+- Add `PlayfieldRandomizer` (random ball/target placement with min-distance constraint, optional seed).
+- Extend `DynamicColliderManager` with a `freezeUpdates` flag controlled by `GamePhaseController`.
+- Wire HUD: phase name, countdown, last result.
+
+Exit criteria for Phase 2:
+
+- A foreground object on the play surface is highlighted at the correct projected location during Build phase (calibration valid).
+- A full Memory Drop round can be played end-to-end with the projector + iPhone, ending in either WIN or MISS.
+- All vision-service unit tests still pass, including new tests for the background-subtraction backend.
+
+### Phase 3: Playable Game Polish
+
+Goal: Turn the Memory Drop loop into a presentable demo.
 
 Tasks:
 
-- Implement player movement or autonomous game entity.
-- Map physical objects to game mechanics.
-- Add scoring, win/lose state, and restart flow.
-- Add visual feedback around detected objects.
-- Add calibration/debug mode toggle.
+- Visual polish: ball trail, target glow pulse, win/miss VFX.
+- Score across multiple rounds, restart flow.
+- Difficulty progression (shorter Memorize, longer ball-spawn-to-target distance).
+- Calibration/debug toggle in-game.
+- Sound effects.
 
 Exit criteria:
 
-- A user can play a short game session using physical objects as level elements.
+- A first-time visitor can play a short session without developer intervention after calibration.
 
 ### Phase 4: Optimization and Robustness
 

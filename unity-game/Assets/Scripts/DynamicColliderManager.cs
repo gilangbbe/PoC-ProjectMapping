@@ -13,6 +13,14 @@ public class DynamicColliderManager : MonoBehaviour
     public Vector2 worldSize = new Vector2(16f, 9f);
     public Material lineMaterial;
 
+    /// <summary>
+    /// When true, incoming map updates are ignored and the existing
+    /// colliders are left untouched. Used by <see cref="GamePhaseController"/>
+    /// during the Drop phase so the ball sees a stable level snapshot.
+    /// </summary>
+    [HideInInspector]
+    public bool freezeUpdates = false;
+
     private readonly Dictionary<string, GameObject> _live = new Dictionary<string, GameObject>();
     private readonly Stack<GameObject> _pool = new Stack<GameObject>();
 
@@ -28,6 +36,8 @@ public class DynamicColliderManager : MonoBehaviour
 
     private void OnMapUpdated(GameMapUpdate update)
     {
+        if (freezeUpdates) return;
+
         var seen = new HashSet<string>();
         if (update.objects != null)
         {

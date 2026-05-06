@@ -23,7 +23,7 @@ import uvicorn
 
 from . import __version__, calibration as calib_module
 from .camera_input import CameraConfig, CameraInput
-from .inference import InferenceConfig, build_detector
+from .inference import BackgroundSubtractionConfig, InferenceConfig, build_detector
 from .mapper import GameRules, tracks_to_detected_objects
 from .metrics import FpsCounter, LatencyTracker, now_ms
 from .schemas import GameMapUpdate, LatencyInfo, SourceInfo, dumps
@@ -72,13 +72,25 @@ class Pipeline:
 
         inf_cfg = runtime_cfg["inference"]
         model_path = _resolve_path(inf_cfg.get("model_path") or "")
+        bg_raw = inf_cfg.get("background_subtraction", {}) or {}
+        bg_ref_path = bg_raw.get("reference_path", "")
+        if bg_ref_path:
+            bg_ref_path = str(_resolve_path(bg_ref_path))
+        bg_cfg = BackgroundSubtractionConfig(
+            reference_path=bg_ref_path,
+            fg_threshold=int(bg_raw.get("fg_threshold", 25)),
+            morph_kernel_px=int(bg_raw.get("morph_kernel_px", 5)),
+            blur_kernel_px=int(bg_raw.get("blur_kernel_px", 5)),
+        )
         self.inference_cfg = InferenceConfig(
             enabled=bool(inf_cfg.get("enabled", True)),
+            backend=str(inf_cfg.get("backend", "background_subtraction")),
             device=str(inf_cfg.get("device", "cpu")),
             input_size=int(inf_cfg.get("input_size", 640)),
             confidence_threshold=float(inf_cfg.get("confidence_threshold", 0.35)),
             iou_threshold=float(inf_cfg.get("iou_threshold", 0.5)),
             model_path=str(model_path) if model_path != REPO_ROOT else "",
+            background_subtraction=bg_cfg,
         )
         # Label map from model.yaml (id -> label)
         model_yaml_path = _resolve_path("config/model.yaml")

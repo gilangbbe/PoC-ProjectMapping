@@ -2,23 +2,52 @@
 
 Unity 2022 LTS project consuming the vision-service WebSocket stream.
 
+The first game is **Memory Drop** — see [`ProjectDocument.md §11`](../ProjectDocument.md)
+for the design.
+
 ## Scripts
 
+### Vision transport
 | File | Role |
 |------|------|
 | `Assets/Scripts/VisionMapClient.cs` | Connects to `ws://127.0.0.1:8765/maps`, parses JSON on a background task, drains latest update on the main thread |
 | `Assets/Scripts/GameMapState.cs` | Holds the most recent map snapshot and indexed object lookup |
-| `Assets/Scripts/DynamicColliderManager.cs` | Pools `PolygonCollider2D` per object; create / update / destroy on lifecycle |
+| `Assets/Scripts/DynamicColliderManager.cs` | Pools `PolygonCollider2D` per detected platform. `freezeUpdates` is flipped to `true` during the Drop phase so the level is stable for physics |
 | `Assets/Scripts/ProjectionCalibrationView.cs` | Renders calibration grid + 4 corner markers |
+| `Assets/Scripts/DebugOverlay.cs` | IMGUI HUD for FPS / latency / object count |
 
-## Setup
+### Memory Drop game loop (Phase 2)
+| File | Role |
+|------|------|
+| `Assets/Scripts/GamePhaseController.cs` | Idle → Memorize → Build → Drop → Result state machine |
+| `Assets/Scripts/PlayfieldRandomizer.cs` | Randomly picks ball-spawn + target positions in normalized playfield coords |
+| `Assets/Scripts/BallController.cs` | `Rigidbody2D` ball; physics activated only at the start of Drop |
+| `Assets/Scripts/TargetZone.cs` | Trigger collider that detects the ball entering during Drop |
+| `Assets/Scripts/GameHud.cs` | IMGUI overlay showing current phase, countdown, last result |
+
+## Scene setup (Memory Drop)
 
 1. Open the folder as a Unity project (2022 LTS).
-2. Create an empty scene with: `GameMapState`, `VisionMapClient`,
-   `DynamicColliderManager`. Wire them in the inspector.
-3. Run the vision service first, then press Play.
+2. Create an empty scene with these GameObjects:
+   - **VisionPipeline** — attach `GameMapState`, `VisionMapClient`, `DynamicColliderManager`. Wire `state` references between them.
+   - **Ball** — attach `Rigidbody2D` (Dynamic, gravity scale 1), `CircleCollider2D`, `SpriteRenderer`, `BallController`.
+   - **Target** — attach `CircleCollider2D` (Is Trigger), `SpriteRenderer`, `TargetZone`.
+   - **GameDirector** — attach `PlayfieldRandomizer`, `GamePhaseController`, `GameHud`. Wire all references.
+3. Configure 2D physics gravity in `Edit → Project Settings → Physics 2D` (default `(0, -9.81)` is fine; flip Y if your projector is mounted upside-down).
+4. Run the vision service first (`python -m vision_service.app`), then press **Play** in Unity. Press **Space** to start a round.
 
-> **Note:** `JsonUtility` cannot deserialise jagged arrays such as
-> `polygon_normalized: float[][]`. If you ship to production, swap to
-> `Newtonsoft.Json` or write a small custom parser. The current scaffold
-> compiles but the polygon array will be `null` when parsed by `JsonUtility`.
+## Notes
+
+- `polygon_normalized_flat` (a flat `float[]`) is the field Unity actually
+  reads — `JsonUtility` cannot deserialise jagged arrays. The nested
+  `polygon_normalized` is still in the wire format for tooling.
+- During the Drop phase, `DynamicColliderManager` enters frozen mode so the
+  ball collides with a stable snapshot of the player's platforms.
+- Memory Drop only needs foreground vs background segmentation, but the
+  vision service ships YOLOv8-seg as the **default** backend run in a
+  class-agnostic mode (every detected mask is relabelled `platform`). This
+  keeps the game playable on arbitrary surfaces without curating a class
+  list. A pure-CPU `background_subtraction` backend is available as a
+  fallback for environments without GPU/MPS — switch via
+  `inference.backend` in `config/runtime.yaml` and capture a reference
+  plate first via `python tools/capture_background.py`.

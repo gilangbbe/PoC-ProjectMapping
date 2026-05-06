@@ -4,6 +4,183 @@ This document records key design decisions, deviations from [ProjectDocument.md]
 
 ---
 
+## 2026-05-05 (later) — Reverted default backend to YOLO (class-agnostic)
+
+### Why
+
+Earlier today I made YOLO opt-in and shipped background subtraction as the
+default. The user pushed back: subtraction needs a static camera + a captured
+reference plate + stable lighting, none of which match the *"play on whatever
+surface, just drop the ball"* vision for Memory Drop. ML segmentation is
+flexible across surfaces and lighting; a NumPy-only diff is not. The right
+move is to **keep the ML model** and **drop only the per-class semantics**,
+not the model itself.
+
+### Change in one sentence
+
+YOLO is the default detector again, but it now runs **class-agnostic**: every
+detected instance mask is relabelled `platform` before leaving the inference
+layer.
+
+### Touched
+
+- [vision-service/src/vision_service/inference.py](vision-service/src/vision_service/inference.py) — `InferenceConfig.backend` default flipped to `"yolo"`; `build_detector` default backend string is now `"yolo"`; module + `UltralyticsYOLODetector` docstrings rewritten so the YOLO path is described as the primary backend running in class-agnostic mode. The actual class-collapse logic was already in place from the earlier pivot (`class_id = PLATFORM_CLASS_ID, class_label = PLATFORM_LABEL`).
+- [config/runtime.yaml](config/runtime.yaml) — `inference.backend: "yolo"`; reordered comment block so YOLO is described first.
+- [ProjectDocument.md](ProjectDocument.md) — §1 overview, §3 stack table, §3 architecture summary, §4.2.2 Vision Inference Service, §8.1 Detection Strategy, §8.2 Segmentation Classes all rewritten so YOLO is presented as the default and background subtraction as a fallback.
+- [Roadmap.md](Roadmap.md) — Workstream B retitled "Class-agnostic YOLO segmentation (+ background-subtraction fallback)" with item ordering updated.
+- [unity-game/README.md](unity-game/README.md) — backend note updated.
+
+### Validated
+
+```bash
+cd vision-service && .venv/bin/python -m pytest
+# → 31 passed (no regressions; all background-subtraction tests still pass
+#   because they pass `backend="background_subtraction"` explicitly)
+```
+
+### Notes for the operator
+
+- The default backend now requires `pip install -e ".[yolo]"` and a weights
+  file at `models/yolov8n-seg.pt`. If either is missing, the service logs a
+  warning and falls back to `MockDetector` automatically — no crash.
+- `tools/capture_background.py` is no longer required for the default flow;
+  it's only needed if the operator chooses `backend: "background_subtraction"`.
+- The wire schema is unchanged. Unity still receives `class_label = "platform"`,
+  same as before.
+
+### Why I held this line
+
+- Tempting alternative: keep both backends "default" and pick based on
+  whether weights are present. Rejected — implicit backend selection is the
+  kind of thing that bites you at 2 a.m. on a demo. The choice is one
+  config line.
+- Tempting alternative: keep YOLO's original COCO labels and remap in
+  `mapper.py`. Rejected — the wire payload should describe what the system
+  actually distinguishes; today that's "platform vs nothing".
+
+---
+
+## 2026-05-05 — Phase 2 kicked off: Memory Drop pivot + foreground segmentation
+
+### Why this entry exists
+
+The product brief changed before Phase 2 started: instead of a class-aware
+"projected arena" game, the first game is now **Memory Drop**, a single-ball
+single-target physics puzzle where the player physically arranges real-world
+objects to guide a virtual ball into a designated spot. Class-level recognition
+is no longer needed; the only question the vision pipeline has to answer is
+"foreground vs background". This entry captures the architectural reshape.
+
+### Game concept (full version in ProjectDocument §11.1)
+
+`Idle → Memorize → Build → Drop → Result → Idle`. Ball + target spawn at
+random and are shown briefly, then hidden while the player has ~15 s to
+build a real platform/ramp. When the timer ends, a `Rigidbody2D` ball is
+dropped from the memorized position and must land in the target trigger zone.
+
+### Architectural changes
+
+- **Vision detector becomes pluggable, default = background subtraction.**
+  Added `inference.backend` selector to `runtime.yaml` with three values:
+  `background_subtraction` (new default), `yolo` (kept for future class-aware
+  games), `mock` (tests, headless CI). The Memory Drop game runs entirely on
+  the new backend; YOLO is opt-in.
+- **`BackgroundSubtractionDetector`** in `vision_service.inference` does
+  grayscale-diff-against-pinned-reference, morphological cleanup, contour →
+  polygon, and emits one `platform` detection per surviving region. Pure
+  OpenCV / NumPy with a pure-NumPy fallback path that works without OpenCV
+  (sufficient for unit tests).
+- **Reference frame lifecycle.** A new `tools/capture_background.py` writes
+  one warmed-up frame from the iPhone camera to
+  `models/background_reference.png`. The service loads it at startup; if it
+  is missing the service falls back to `MockDetector` and reports the
+  reason on `/health`.
+- **`game_rules.yaml` collapsed to a single `platform` rule** (plus the
+  required `unknown` fallback). The dispatch table is intentionally kept in
+  config rather than hard-coded so a future game can bring back per-class
+  behaviour with one YAML edit.
+- **Schema unchanged.** `class_label` is still in the wire format — the
+  default backend just always emits `"platform"` with `class_id = 0`. This
+  means **the Unity `GameMapState`/`DynamicColliderManager` from Phase 1
+  works as-is**; no schema bump.
+- **State machine lives in Unity.** The vision service stays stateless w.r.t.
+  game phases. Unity's `GamePhaseController` drives the round and toggles
+  `DynamicColliderManager.freezeUpdates = true` for the duration of the Drop
+  phase so the ball sees a stable level even if the camera flickers.
+
+### What shipped (software-only)
+
+Vision side:
+
+- `vision_service.inference` — added `BackgroundSubtractionDetector`,
+  `BackgroundSubtractionConfig`, `load_reference_image`, `PLATFORM_LABEL`
+  constant. Updated `MockDetector` to emit `platform` so tests against the
+  default rules don't need fixture-only labels.
+- `vision_service.app` — wires the new background-subtraction config block.
+- `tests/test_background_subtraction.py` — 9 new tests covering empty diff,
+  rectangle detection, two-region detection, sub-threshold ignore,
+  resolution mismatch, `.npy` reference loading, and all three factory paths
+  (mock / background-subtraction / fallback).
+- `tools/capture_background.py` — single-shot reference frame capture with
+  configurable warmup count.
+- `tests/test_integration_websocket.py` — added a `_wait_for_camera_warmup`
+  helper. The pre-existing FPS check was failing on Macs with a real camera
+  attached because the OS takes ~3 s to deliver the first frame; the test
+  now polls `/health` until `camera_connected` before measuring throughput.
+
+Unity side:
+
+- `GamePhaseController.cs` — full state machine. Owns timing, transitions,
+  and the win/miss decision.
+- `BallController.cs` — Rigidbody2D circle; physics inactive until
+  `SpawnForDrop()` is called at the start of Drop.
+- `TargetZone.cs` — trigger collider; fires `OnBallEntered` once per round.
+- `PlayfieldRandomizer.cs` — sampled spawn positions with a min-distance
+  constraint and an optional RNG seed for reproducible rounds.
+- `DynamicColliderManager.cs` — added `freezeUpdates` flag.
+- `GameHud.cs` — IMGUI overlay showing phase, countdown, last result.
+
+Config:
+
+- `runtime.yaml` — new `inference.backend` selector and
+  `inference.background_subtraction` block.
+- `game_rules.yaml` — collapsed to `platform` + `unknown`; added a
+  `memory_drop` block with all round timings and spawn parameters in one
+  place. Bumped `version` to 2 (the schema is a strict superset; old
+  consumers still work).
+
+### Validated
+
+```bash
+cd vision-service && .venv/bin/python -m pytest
+# → 31 passed in ~5 s (was 22; +9 background-subtraction tests, +0 regressions)
+```
+
+### Deferred to operator (hardware)
+
+- Capture a real background plate via `python tools/capture_background.py`
+  with the projector showing its idle background and the playfield empty.
+- Run `tools/calibrate_projector.py` end-to-end on the rig and confirm
+  reprojection error < 8 px.
+- Drop the four new MonoBehaviours into the Unity scene, wire references in
+  the inspector, and play a full round to confirm WIN/MISS works.
+
+### Why I held this line
+
+- Tempting alternative: send `game_phase` as part of the WebSocket payload so
+  the vision side could optimise (e.g. stop detecting during Drop). Rejected
+  for now — the loose coupling between vision and game logic is one of the
+  reasons Phase 1 stayed boring and reliable. Unity owns game state; vision
+  owns perception. Revisit if Drop-phase CPU cost actually matters.
+- Tempting alternative: fully delete the YOLO backend. Rejected — keeping it
+  available behind a config switch costs nothing and preserves the door for
+  class-aware games later.
+- Tempting alternative: keep `class_label = "book"` and rely on `mapper.py`
+  to remap. Rejected — emitting `"platform"` from the detector keeps the
+  wire payload truthful about what the system actually distinguishes.
+
+---
+
 ## 2026-05-04 — Phase 1 software-side complete; hardware items deferred
 
 ### Changed
