@@ -4,6 +4,109 @@ This document records key design decisions, deviations from [ProjectDocument.md]
 
 ---
 
+## 2026-05-06 — Phase 3: polygon smoothing + Memory Drop polish
+
+### Why this entry exists
+
+Phase 2 played end-to-end on the desk (no projector yet, but full
+state-machine round works). The single piece of operator feedback was
+*"the polygons are noisy — they shimmer frame-to-frame"*. That's the
+first thing Phase 3 fixes; the rest is the standard Memory Drop polish
+(score, difficulty, win/miss feedback).
+
+### Polygon smoothing (vision-side)
+
+Two complementary stages, both off-by-default-friendly (set to 0/1.0 to
+disable). Both shipped behind config knobs in `runtime.yaml`:
+
+1. **Spatial smoothing** — `chaikin_smooth(points, iterations)` in
+   [vision-service/src/vision_service/postprocess.py](vision-service/src/vision_service/postprocess.py).
+   Chaikin's corner-cutting algorithm: each iteration replaces every
+   vertex with two new vertices at 1/4 and 3/4 along the adjacent edges.
+   Two iterations remove every visible jaggy on the synthetic test
+   square while shrinking area by ~16% (corners are cut). Applied
+   inside `filter_polygon` so every detector benefits.
+2. **Temporal smoothing** — per-vertex EMA in `Tracker._update_matched`
+   in [vision-service/src/vision_service/tracking.py](vision-service/src/vision_service/tracking.py).
+   The catch is that two snapshots of the same object usually have
+   different vertex counts, so I added `resample_polygon(points, n)`
+   that walks the perimeter and samples `n` evenly-spaced points. Then
+   the new and old polygons are blended at every vertex with
+   `blended = (1-α)·old + α·new`. `α = 0.4` is a noticeably calmer
+   outline without visible lag; `α = 1.0` disables smoothing.
+
+Both knobs live under `postprocess:` in
+[config/runtime.yaml](config/runtime.yaml) — `chaikin_iterations`,
+`polygon_ema_alpha`, `polygon_resample_points`. They're read by
+`Pipeline.__init__` in [vision-service/src/vision_service/app.py](vision-service/src/vision_service/app.py)
+and passed into `build_detector` (so all three detector backends use
+the same Chaikin setting) and `Tracker` (for the EMA).
+
+### Memory Drop polish (Unity-side)
+
+- New: [ScoreKeeper.cs](unity-game/Assets/Scripts/ScoreKeeper.cs) — round
+  number, wins, misses, current/best streak. `R` resets during Idle.
+- New: [DifficultyProgression.cs](unity-game/Assets/Scripts/DifficultyProgression.cs)
+  — pure function of the round number. `memorize_seconds`, `build_seconds`
+  decay; `min_distance_normalized` grows. All three are clamped to
+  configurable floors/ceilings so the puzzle stays solvable.
+- New: [ResultFlash.cs](unity-game/Assets/Scripts/ResultFlash.cs) —
+  full-screen IMGUI green/red flash on WIN/MISS, fades over `0.6 s`.
+- Modified: [TargetZone.cs](unity-game/Assets/Scripts/TargetZone.cs) — sin-driven
+  scale pulse on the sprite while it's visible.
+- Modified: [BallController.cs](unity-game/Assets/Scripts/BallController.cs) —
+  optional `TrailRenderer` reference; cleared on respawn, enabled at
+  Drop, disabled when hidden.
+- Modified: [GameHud.cs](unity-game/Assets/Scripts/GameHud.cs) — top-right
+  score block (round + W/M + streak/best); reset hint while Idle.
+- Modified: [GamePhaseController.cs](unity-game/Assets/Scripts/GamePhaseController.cs)
+  — calls `scoreKeeper.BeginRound()` at Memorize start, applies
+  `DifficultyProgression` if assigned, calls `RecordWin/RecordMiss`
+  and `resultFlash.Play(win)` at Result start.
+
+### Tests
+
+- New: [vision-service/tests/test_polygon_smoothing.py](vision-service/tests/test_polygon_smoothing.py)
+  — 11 tests covering Chaikin (vertex count, identity at 0
+  iterations, area preservation, edge-length convergence on jagged
+  input), `resample_polygon` (count, on-perimeter, short-input
+  fallback), `filter_polygon` integration with Chaikin, and tracker
+  EMA at α=0.5 and α=1.0.
+- All vision-service tests pass: `42 passed in 2.86 s` (was 31).
+
+### Validated
+
+```bash
+cd vision-service && .venv/bin/python -m pytest
+# → 42 passed
+```
+
+### Deferred to operator (hardware)
+
+- Play a 5-round session on the desk and confirm the difficulty curve
+  feels right. Tweak `DifficultyProgression` defaults if not.
+- Drop in audio assets and wire `AudioSource` clips for spawn/win/miss.
+- Calibration/debug toggle in-game (extend `DebugOverlay.cs` to be
+  hideable).
+
+### Why I held this line
+
+- Tempting alternative: replace Chaikin with `cv2.approxPolyDP` at a
+  larger epsilon. Rejected — DP simplification removes vertices but
+  *keeps* whatever sharp corners remain, so the visible jaggies
+  persist; Chaikin actually rounds them. We do both: DP first to drop
+  redundant vertices, then Chaikin to soften corners.
+- Tempting alternative: do the temporal EMA in screen-space inside
+  Unity. Rejected — Unity already has the burden of `JsonUtility`
+  parsing on the main thread; doing the smoothing on the Python side
+  also means *every* consumer of the WebSocket stream gets the calmer
+  output for free.
+- Tempting alternative: persist scores to disk. Rejected — the
+  prototype is a single-session demo; PlayerPrefs would be the right
+  call later, but adding it now is scope creep.
+
+---
+
 ## 2026-05-05 (later) — Reverted default backend to YOLO (class-agnostic)
 
 ### Why

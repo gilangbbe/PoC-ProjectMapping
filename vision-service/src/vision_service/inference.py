@@ -89,11 +89,11 @@ class MockDetector:
 
     name = "mock"
 
-    def __init__(self, width: int = 1280, height: int = 720) -> None:
+    def __init__(self, width: int = 1280, height: int = 720, postprocess: PostprocessConfig | None = None) -> None:
         self.width = width
         self.height = height
         self._t0 = time.perf_counter()
-        self._postprocess = PostprocessConfig(min_area_px=400)
+        self._postprocess = postprocess or PostprocessConfig(min_area_px=400)
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         # Use the actual frame size if provided, otherwise the configured size.
@@ -325,7 +325,7 @@ class UltralyticsYOLODetector:
 
     name = "ultralytics-yolo"
 
-    def __init__(self, config: InferenceConfig, label_map: dict[int, str] | None = None):
+    def __init__(self, config: InferenceConfig, label_map: dict[int, str] | None = None, postprocess: PostprocessConfig | None = None):
         try:
             from ultralytics import YOLO  # type: ignore
         except Exception as exc:  # pragma: no cover - optional dep
@@ -341,7 +341,7 @@ class UltralyticsYOLODetector:
         self.model = YOLO(str(path))
         self.config = config
         self.label_map = label_map or {}
-        self._postprocess = PostprocessConfig()
+        self._postprocess = postprocess or PostprocessConfig()
 
     def detect(self, frame: np.ndarray) -> list[Detection]:  # pragma: no cover - GPU/CPU heavy
         results = self.model.predict(
@@ -394,16 +394,17 @@ def build_detector(
     label_map: dict[int, str] | None = None,
     *,
     frame_size: tuple[int, int] = (1280, 720),
+    postprocess: PostprocessConfig | None = None,
 ) -> Detector:
     if not config.enabled:
         logger.warning("inference.enabled is false — using MockDetector")
-        return MockDetector(*frame_size)
+        return MockDetector(*frame_size, postprocess=postprocess)
 
     backend = (config.backend or "yolo").lower()
 
     if backend == "mock":
         logger.info("inference backend = mock (synthetic detections)")
-        return MockDetector(*frame_size)
+        return MockDetector(*frame_size, postprocess=postprocess)
 
     if backend == "background_subtraction":
         ref_path = config.background_subtraction.reference_path
@@ -415,19 +416,19 @@ def build_detector(
                 "Run `python tools/capture_background.py` once the camera is connected.",
                 exc,
             )
-            return MockDetector(*frame_size)
+            return MockDetector(*frame_size, postprocess=postprocess)
         logger.info("inference backend = background_subtraction (ref=%s)", ref_path)
-        return BackgroundSubtractionDetector(ref, config.background_subtraction)
+        return BackgroundSubtractionDetector(ref, config.background_subtraction, postprocess=postprocess)
 
     if backend == "yolo":
         if not config.model_path or not Path(config.model_path).exists():
             logger.warning(
                 "model file %r missing — falling back to MockDetector", config.model_path
             )
-            return MockDetector(*frame_size)
+            return MockDetector(*frame_size, postprocess=postprocess)
         logger.info("inference backend = yolo (model=%s)", config.model_path)
-        return UltralyticsYOLODetector(config, label_map=label_map)
+        return UltralyticsYOLODetector(config, label_map=label_map, postprocess=postprocess)
 
     logger.warning("unknown inference backend %r — falling back to MockDetector", backend)
-    return MockDetector(*frame_size)
+    return MockDetector(*frame_size, postprocess=postprocess)
 

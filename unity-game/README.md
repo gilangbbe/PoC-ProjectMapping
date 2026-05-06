@@ -21,9 +21,16 @@ for the design.
 |------|------|
 | `Assets/Scripts/GamePhaseController.cs` | Idle → Memorize → Build → Drop → Result state machine |
 | `Assets/Scripts/PlayfieldRandomizer.cs` | Randomly picks ball-spawn + target positions in normalized playfield coords |
-| `Assets/Scripts/BallController.cs` | `Rigidbody2D` ball; physics activated only at the start of Drop |
-| `Assets/Scripts/TargetZone.cs` | Trigger collider that detects the ball entering during Drop |
-| `Assets/Scripts/GameHud.cs` | IMGUI overlay showing current phase, countdown, last result |
+| `Assets/Scripts/BallController.cs` | `Rigidbody2D` ball; physics activated only at the start of Drop. Optional `TrailRenderer` hook. |
+| `Assets/Scripts/TargetZone.cs` | Trigger collider that detects the ball entering during Drop. Pulses while visible. |
+| `Assets/Scripts/GameHud.cs` | IMGUI overlay showing current phase, countdown, last result, score block |
+
+### Memory Drop polish (Phase 3)
+| File | Role |
+|------|------|
+| `Assets/Scripts/ScoreKeeper.cs` | Round counter + wins/misses + current/best streak. Press `R` during Idle to reset. |
+| `Assets/Scripts/DifficultyProgression.cs` | Per-round decay of memorize/build durations; per-round growth of minimum ball↔target distance |
+| `Assets/Scripts/ResultFlash.cs` | Full-screen green/red flash on WIN/MISS, fades out over ~0.6 s |
 
 ## Scene setup (Memory Drop)
 
@@ -35,6 +42,14 @@ for the design.
    - **GameDirector** — attach `PlayfieldRandomizer`, `GamePhaseController`, `GameHud`. Wire all references.
 3. Configure 2D physics gravity in `Edit → Project Settings → Physics 2D` (default `(0, -9.81)` is fine; flip Y if your projector is mounted upside-down).
 4. Run the vision service first (`python -m vision_service.app`), then press **Play** in Unity. Press **Space** to start a round.
+
+### Phase 3 polish wiring (optional but recommended)
+
+5. Add a **GameDirector** child object **ScoreKeeper** with the `ScoreKeeper` component, and **DifficultyProgression** with that component.
+6. Add a child **ResultFlash** with the `ResultFlash` component.
+7. On **GameDirector → GamePhaseController**, drag `ScoreKeeper`, `DifficultyProgression`, and `ResultFlash` into the matching inspector slots.
+8. On **GameDirector → GameHud**, drag `ScoreKeeper` into the `Score Keeper` slot.
+9. Optionally add a `TrailRenderer` to **Ball**, then drag it into `BallController.trail`.
 
 ## Notes
 

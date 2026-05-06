@@ -45,6 +45,17 @@ postprocess:
   min_area_px: 800
   polygon_epsilon_ratio: 0.01
   morph_kernel_px: 3
+  # Chaikin corner-cutting iterations applied to every detected polygon.
+  # 0 disables; 2 is the default and removes most contour jaggies. Each
+  # iteration roughly doubles the vertex count, so keep this small (1-3).
+  chaikin_iterations: 2
+  # Per-vertex EMA blend factor used by the tracker for temporal polygon
+  # smoothing. 1.0 = no smoothing (use raw detection); 0.0 = freeze first
+  # observation; 0.4 = noticeably calmer outline without visible lag.
+  polygon_ema_alpha: 0.4
+  # Number of evenly-spaced points used to resample polygons before EMA.
+  # Larger = smoother edges, slightly more CPU.
+  polygon_resample_points: 64
   object_activation_frames: 2
   object_lost_grace_frames: 5
 output:

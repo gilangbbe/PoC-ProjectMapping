@@ -11,6 +11,7 @@ from itertools import count
 from typing import Iterable
 
 from .schemas import STATE_ACTIVE, STATE_LOST, STATE_NEW, STATE_REMOVED
+from .postprocess import resample_polygon
 
 
 BBox = tuple[float, float, float, float]  # x, y, w, h
@@ -21,6 +22,15 @@ class TrackerConfig:
     iou_match_threshold: float = 0.3
     activation_frames: int = 2
     lost_grace_frames: int = 5
+    # Exponential-moving-average factor for per-vertex temporal smoothing of
+    # the contour. 1.0 disables smoothing (use the raw detection); 0.0 freezes
+    # the polygon at its first observation. 0.4 gives a noticeably calmer
+    # outline without adding visible lag.
+    polygon_ema_alpha: float = 0.4
+    # Number of samples used when resampling polygons to a common length
+    # before EMA. Higher = smoother edges, slightly more CPU. 64 is plenty
+    # for objects rendered at projector resolution.
+    polygon_resample_points: int = 64
 
 
 @dataclass
@@ -119,6 +129,11 @@ class Tracker:
     # ------------------------------------------------------------------
     def _create_track(self, det: Detection) -> Track:
         oid = next(self._ids)
+        # Initialise smoothed polygon to a resampled copy of the first
+        # observation so subsequent EMA updates can blend vertex-by-vertex.
+        n = self.config.polygon_resample_points
+        if n >= 3 and len(det.polygon_camera_px) >= 3:
+            det.polygon_camera_px = resample_polygon(det.polygon_camera_px, n)
         track = Track(
             object_id=oid,
             detection=det,
@@ -135,6 +150,29 @@ class Tracker:
 
     def _update_matched(self, track: Track, det: Detection) -> None:
         prev_centroid = track.detection.centroid_camera_px
+        # Temporal polygon smoothing: resample the new detection to the same
+        # vertex count as the smoothed polygon, then blend per-vertex.
+        alpha = self.config.polygon_ema_alpha
+        n = self.config.polygon_resample_points
+        if (
+            0.0 <= alpha < 1.0
+            and n >= 3
+            and len(det.polygon_camera_px) >= 3
+            and len(track.detection.polygon_camera_px) >= 3
+        ):
+            new_pts = resample_polygon(det.polygon_camera_px, n)
+            old_pts = track.detection.polygon_camera_px
+            if len(old_pts) == n:
+                blended = [
+                    (
+                        old_pts[i][0] * (1.0 - alpha) + new_pts[i][0] * alpha,
+                        old_pts[i][1] * (1.0 - alpha) + new_pts[i][1] * alpha,
+                    )
+                    for i in range(n)
+                ]
+                det.polygon_camera_px = blended
+            else:
+                det.polygon_camera_px = new_pts
         track.detection = det
         track.consecutive_hits += 1
         track.consecutive_misses = 0

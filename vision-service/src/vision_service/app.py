@@ -26,6 +26,7 @@ from .camera_input import CameraConfig, CameraInput
 from .inference import BackgroundSubtractionConfig, InferenceConfig, build_detector
 from .mapper import GameRules, tracks_to_detected_objects
 from .metrics import FpsCounter, LatencyTracker, now_ms
+from .postprocess import PostprocessConfig
 from .schemas import GameMapUpdate, LatencyInfo, SourceInfo, dumps
 from .tracking import Tracker, TrackerConfig
 
@@ -103,12 +104,15 @@ class Pipeline:
             self.inference_cfg,
             label_map=label_map,
             frame_size=(self.camera.config.width, self.camera.config.height),
+            postprocess=self._build_postprocess_cfg(runtime_cfg.get("postprocess", {})),
         )
 
         post_cfg = runtime_cfg["postprocess"]
         self.tracker = Tracker(TrackerConfig(
             activation_frames=int(post_cfg.get("object_activation_frames", 2)),
             lost_grace_frames=int(post_cfg.get("object_lost_grace_frames", 5)),
+            polygon_ema_alpha=float(post_cfg.get("polygon_ema_alpha", 0.4)),
+            polygon_resample_points=int(post_cfg.get("polygon_resample_points", 64)),
         ))
 
         self.calibration = calib_module.load(
@@ -131,9 +135,18 @@ class Pipeline:
         self._target_period = 1.0 / float(runtime_cfg["output"].get("map_update_rate_hz", 30))
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _build_postprocess_cfg(raw: dict[str, Any]) -> PostprocessConfig:
+        return PostprocessConfig(
+            min_area_px=int(raw.get("min_area_px", 800)),
+            polygon_epsilon_ratio=float(raw.get("polygon_epsilon_ratio", 0.01)),
+            morph_kernel_px=int(raw.get("morph_kernel_px", 3)),
+            chaikin_iterations=int(raw.get("chaikin_iterations", 2)),
+        )
+
+    # ------------------------------------------------------------------
     def start_camera(self) -> None:
         self.camera.start()
-
     def stop(self) -> None:
         self._stop.set()
         self.camera.stop()

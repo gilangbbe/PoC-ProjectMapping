@@ -10,6 +10,8 @@ using UnityEngine;
 public class GameHud : MonoBehaviour
 {
     public GamePhaseController phaseController;
+    [Tooltip("Optional. If assigned, win/miss/streak/round are shown.")]
+    public ScoreKeeper scoreKeeper;
     public int fontSize = 32;
     public Vector2 anchor = new Vector2(20f, 20f);
 
@@ -42,12 +44,30 @@ public class GameHud : MonoBehaviour
         {
             GUI.Label(new Rect(x, y, 600, fontSize),
                 $"Last: {phaseController.LastResultText}", _smallStyle);
+            y += fontSize / 2 + 4;
+        }
+
+        // -- Score block (top-right) --
+        if (scoreKeeper != null)
+        {
+            float rx = Screen.width - 320f;
+            float ry = anchor.y;
+            GUI.Label(new Rect(rx, ry, 300, fontSize),
+                $"Round {scoreKeeper.Round}", _phaseStyle);
+            ry += fontSize + 4;
+            GUI.Label(new Rect(rx, ry, 300, fontSize),
+                $"W {scoreKeeper.Wins}  M {scoreKeeper.Misses}", _smallStyle);
+            ry += fontSize / 2 + 2;
+            GUI.Label(new Rect(rx, ry, 300, fontSize),
+                $"Streak {scoreKeeper.Streak}  Best {scoreKeeper.BestStreak}", _smallStyle);
         }
 
         if (phaseController.Current == GamePhaseController.Phase.Idle)
         {
-            GUI.Label(new Rect(x, Screen.height - fontSize * 2, 800, fontSize),
-                $"Press {phaseController.startRoundKey} to start a round", _smallStyle);
+            string prompt = $"Press {phaseController.startRoundKey} to start a round";
+            if (scoreKeeper != null) prompt += $"   |   Press {scoreKeeper.resetKey} to reset score";
+            GUI.Label(new Rect(x, Screen.height - fontSize * 2, 1000, fontSize),
+                prompt, _smallStyle);
         }
     }
 }

@@ -797,6 +797,9 @@ inference:
 postprocess:
     min_area_px: 800
     polygon_epsilon_ratio: 0.01
+    chaikin_iterations: 2          # spatial corner smoothing (Phase 3)
+    polygon_ema_alpha: 0.4         # temporal per-vertex EMA (Phase 3)
+    polygon_resample_points: 64    # used by the temporal EMA
     object_activation_frames: 2
     object_lost_grace_frames: 5
 output:
@@ -939,19 +942,39 @@ Exit criteria for Phase 2:
 
 ### Phase 3: Playable Game Polish
 
-Goal: Turn the Memory Drop loop into a presentable demo.
+Goal: Turn the Memory Drop loop into a presentable demo and tame the
+visible polygon noise that the raw vision pipeline produces.
 
-Tasks:
+Tasks (vision-side):
 
-- Visual polish: ball trail, target glow pulse, win/miss VFX.
-- Score across multiple rounds, restart flow.
-- Difficulty progression (shorter Memorize, longer ball-spawn-to-target distance).
-- Calibration/debug toggle in-game.
-- Sound effects.
+- **Spatial polygon smoothing** (`postprocess.chaikin_smooth`): Chaikin
+  corner-cutting applied to every detected polygon after Douglas-Peucker
+  simplification. Configurable via `postprocess.chaikin_iterations` in
+  `runtime.yaml`. Default 2 iterations.
+- **Temporal polygon smoothing** in the tracker: per-vertex EMA against the
+  previous frame's polygon (resampled to a fixed vertex count first so the
+  blend is well-defined). Configurable via `postprocess.polygon_ema_alpha`
+  and `postprocess.polygon_resample_points`. Defaults `0.4` and `64`.
+- These two together turn the Phase 2 raw masks into stable, smooth
+  outlines suitable for projection without the player noticing the
+  per-frame jitter.
+
+Tasks (Unity-side):
+
+- Visual polish: ball trail, target glow pulse, win/miss VFX flash.
+- Score keeping across rounds (round counter, wins/misses, current and
+  best streak) with a reset key.
+- Difficulty progression: memorize and build durations decay per round
+  (clamped to a floor); minimum ball↔target distance grows per round
+  (clamped to a ceiling).
+- HUD shows current phase, countdown, last result, and the score block.
+- Sound effects (operator-supplied audio assets; wired via Unity AudioSource).
 
 Exit criteria:
 
 - A first-time visitor can play a short session without developer intervention after calibration.
+- Projected platform outlines are visibly stable from frame to frame (no
+  more "shimmering edges" feedback from Phase 2).
 
 ### Phase 4: Optimization and Robustness
 

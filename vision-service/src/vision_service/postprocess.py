@@ -20,6 +20,12 @@ class PostprocessConfig:
     min_area_px: int = 800
     polygon_epsilon_ratio: float = 0.01
     morph_kernel_px: int = 3
+    # Number of Chaikin corner-cutting iterations applied after simplification.
+    # 0 = off; 2 is a good default (smooths visible jaggies without losing
+    # shape). Each iteration replaces every vertex with two new ones at 1/4
+    # and 3/4 along the adjacent edges, so the vertex count grows ~2x per
+    # iteration — keep this low (1-3) for cheap, stable polygons.
+    chaikin_iterations: int = 2
 
 
 # ---------------------------------------------------------------------------
@@ -41,6 +47,59 @@ def polygon_perimeter(points: Sequence[Point]) -> float:
     pts = np.asarray(points, dtype=float)
     diff = np.roll(pts, -1, axis=0) - pts
     return float(np.sum(np.hypot(diff[:, 0], diff[:, 1])))
+
+
+def chaikin_smooth(points: Sequence[Point], iterations: int = 2) -> Polygon:
+    """Chaikin's corner-cutting algorithm for closed polygons.
+
+    Each iteration replaces every edge ``A -> B`` with two new vertices at
+    ``0.75*A + 0.25*B`` and ``0.25*A + 0.75*B``. The resulting curve
+    converges to a quadratic B-spline. We treat the polygon as closed so
+    the contour stays a loop.
+    """
+    if iterations <= 0 or len(points) < 3:
+        return [tuple(p) for p in points]
+    pts = np.asarray(points, dtype=float)
+    for _ in range(iterations):
+        nxt = np.roll(pts, -1, axis=0)
+        q = 0.75 * pts + 0.25 * nxt
+        r = 0.25 * pts + 0.75 * nxt
+        # interleave q and r: [q0, r0, q1, r1, ...]
+        out = np.empty((pts.shape[0] * 2, 2), dtype=float)
+        out[0::2] = q
+        out[1::2] = r
+        pts = out
+    return [(float(p[0]), float(p[1])) for p in pts]
+
+
+def resample_polygon(points: Sequence[Point], n: int) -> Polygon:
+    """Resample a closed polygon to exactly ``n`` points evenly spaced along
+    its perimeter. Used for temporal smoothing where two snapshots of the
+    same object may have different vertex counts."""
+    if n < 3 or len(points) < 3:
+        return [tuple(p) for p in points]
+    pts = np.asarray(points, dtype=float)
+    closed = np.vstack([pts, pts[:1]])
+    seg = np.diff(closed, axis=0)
+    seg_len = np.hypot(seg[:, 0], seg[:, 1])
+    total = float(seg_len.sum())
+    if total <= 0:
+        return [tuple(p) for p in points]
+    cum = np.concatenate([[0.0], np.cumsum(seg_len)])
+    targets = np.linspace(0.0, total, n, endpoint=False)
+    out: list[Point] = []
+    j = 0
+    for t in targets:
+        while j < len(seg_len) and cum[j + 1] < t:
+            j += 1
+        if j >= len(seg_len):
+            out.append((float(closed[-1, 0]), float(closed[-1, 1])))
+            continue
+        span = max(seg_len[j], 1e-9)
+        alpha = (t - cum[j]) / span
+        p = closed[j] * (1 - alpha) + closed[j + 1] * alpha
+        out.append((float(p[0]), float(p[1])))
+    return out
 
 
 def _perpendicular_distance(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
@@ -91,13 +150,17 @@ def simplify_polygon(points: Sequence[Point], epsilon: float) -> Polygon:
 def filter_polygon(
     points: Sequence[Point], cfg: PostprocessConfig
 ) -> Polygon | None:
-    """Apply min-area + minimum-vertex rejection. Returns ``None`` if rejected."""
+    """Apply min-area + minimum-vertex rejection then DP-simplify and Chaikin-smooth.
+    Returns ``None`` if rejected."""
     if len(points) < 3:
         return None
     if polygon_area(points) < cfg.min_area_px:
         return None
     eps = cfg.polygon_epsilon_ratio * polygon_perimeter(points)
-    return simplify_polygon(points, eps)
+    simplified = simplify_polygon(points, eps)
+    if cfg.chaikin_iterations > 0 and len(simplified) >= 3:
+        simplified = chaikin_smooth(simplified, cfg.chaikin_iterations)
+    return simplified
 
 
 # ---------------------------------------------------------------------------

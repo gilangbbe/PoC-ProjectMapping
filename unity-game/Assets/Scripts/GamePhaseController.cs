@@ -28,6 +28,12 @@ public class GamePhaseController : MonoBehaviour
     public TargetZone target;
     public DynamicColliderManager colliderManager;
     public GameMapState mapState;
+    [Tooltip("Optional. If assigned, scoring is updated on every round.")]
+    public ScoreKeeper scoreKeeper;
+    [Tooltip("Optional. If assigned, memorize/build durations and min-distance are scaled per round.")]
+    public DifficultyProgression difficulty;
+    [Tooltip("Optional. Plays a flash on win or miss.")]
+    public ResultFlash resultFlash;
 
     [Header("Input")]
     public KeyCode startRoundKey = KeyCode.Space;
@@ -88,6 +94,11 @@ public class GamePhaseController : MonoBehaviour
             Debug.LogError("GamePhaseController: missing references");
             return;
         }
+        if (scoreKeeper != null) scoreKeeper.BeginRound();
+        if (difficulty != null && scoreKeeper != null)
+        {
+            difficulty.ApplyTo(this, randomizer, scoreKeeper.Round);
+        }
         var (ballPos, targetPos) = randomizer.PickRound();
         ball.PlaceAtNormalized(ballPos, physicsActive: false, visible: true);
         target.PlaceAtNormalized(targetPos, visible: true);
@@ -117,7 +128,14 @@ public class GamePhaseController : MonoBehaviour
     private void BeginResult()
     {
         if (target != null) target.Reveal();
-        LastResultText = _ballEnteredTarget ? "WIN" : "MISS";
+        bool win = _ballEnteredTarget;
+        LastResultText = win ? "WIN" : "MISS";
+        if (scoreKeeper != null)
+        {
+            if (win) scoreKeeper.RecordWin();
+            else scoreKeeper.RecordMiss();
+        }
+        if (resultFlash != null) resultFlash.Play(win);
         SetPhase(Phase.Result, resultSeconds);
     }
 

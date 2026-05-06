@@ -18,6 +18,8 @@ public class BallController : MonoBehaviour
     [Tooltip("Radius in normalized playfield units (0..1).")]
     public float radiusNormalized = 0.025f;
     public SpriteRenderer spriteRenderer;
+    [Tooltip("Optional. If assigned, the trail is enabled during Drop and cleared on respawn.")]
+    public TrailRenderer trail;
 
     private Rigidbody2D _rb;
     private CircleCollider2D _collider;
@@ -40,6 +42,11 @@ public class BallController : MonoBehaviour
         _rb.velocity = Vector2.zero;
         _rb.angularVelocity = 0f;
         _rb.bodyType = physicsActive ? RigidbodyType2D.Dynamic : RigidbodyType2D.Kinematic;
+        if (trail != null)
+        {
+            trail.Clear();
+            trail.emitting = false;
+        }
         SetVisible(visible);
     }
 
@@ -50,6 +57,11 @@ public class BallController : MonoBehaviour
         _rb.velocity = Vector2.zero;
         _rb.angularVelocity = 0f;
         _rb.bodyType = RigidbodyType2D.Dynamic;
+        if (trail != null)
+        {
+            trail.Clear();
+            trail.emitting = true;
+        }
         SetVisible(true);
     }
 
@@ -58,6 +70,11 @@ public class BallController : MonoBehaviour
         SetVisible(false);
         _rb.bodyType = RigidbodyType2D.Kinematic;
         _rb.velocity = Vector2.zero;
+        if (trail != null)
+        {
+            trail.emitting = false;
+            trail.Clear();
+        }
     }
 
     private void SetVisible(bool visible)

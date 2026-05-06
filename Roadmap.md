@@ -107,7 +107,7 @@ See [ProjectDocument.md §11.1](ProjectDocument.md) for the full state machine.
 - [x] `PlayfieldRandomizer.cs` — random spawns with min-distance constraint and optional seed
 - [x] Extend `DynamicColliderManager.cs` with `freezeUpdates` flag so the level is stable during Drop
 - [x] HUD: phase name, countdown, last result (extend `DebugOverlay.cs` or new `GameHud.cs`)
-- [ ] **(hardware)** Play a full round end-to-end on the projector rig: WIN or MISS resolves correctly
+- [x] **(hardware)** Play a full round end-to-end on the projector rig: WIN or MISS resolves correctly. **Played end-to-end on the desk (no projector yet); WIN/MISS resolves correctly. Operator feedback: detected polygons are too noisy → addressed in Phase 3.**
 
 ### Exit criteria for Phase 2
 
@@ -117,11 +117,35 @@ See [ProjectDocument.md §11.1](ProjectDocument.md) for the full state machine.
 
 ## Phase 3 — Memory Drop Polish
 
-- [ ] Visual polish: ball trail, target glow pulse, win/miss VFX
-- [ ] Score across multiple rounds + restart flow
-- [ ] Difficulty progression (shorter Memorize, longer required ball-to-target distance)
-- [ ] Calibration/debug toggle in-game
-- [ ] Sound effects
+Goal: address the noisy-polygon feedback from Phase 2 playtest and turn the
+prototype into a presentable demo.
+
+### Workstream A — Polygon stability (vision-side)
+
+- [x] `chaikin_smooth` in `vision_service.postprocess` — Chaikin corner-cutting applied after Douglas-Peucker simplification (configurable, default 2 iterations)
+- [x] `resample_polygon` in `vision_service.postprocess` — even-arc-length resampling so two snapshots of the same object can be EMA-blended vertex-by-vertex
+- [x] Per-vertex temporal EMA in `Tracker._update_matched` (configurable `polygon_ema_alpha`, default `0.4`)
+- [x] Wire `chaikin_iterations`, `polygon_ema_alpha`, `polygon_resample_points` from `runtime.yaml` through `app.Pipeline` → `build_detector` and `Tracker`
+- [x] Unit tests for Chaikin, resample, and tracker EMA (`tests/test_polygon_smoothing.py`, +11 tests)
+
+### Workstream B — Game polish (Unity-side)
+
+- [x] `ScoreKeeper.cs` — round counter + wins/misses + current/best streak; `R` key resets
+- [x] `DifficultyProgression.cs` — per-round decay of memorize/build seconds; per-round growth of min ball↔target distance (all clamped)
+- [x] `ResultFlash.cs` — full-screen green/red flash on WIN/MISS (IMGUI, fades over `durationSeconds`)
+- [x] `TargetZone.cs` pulse animation while visible (sin-driven scale)
+- [x] `BallController.cs` optional `TrailRenderer` hook (cleared on respawn, enabled at Drop)
+- [x] `GameHud.cs` shows round/wins/misses/streak block + reset hint
+- [x] `GamePhaseController.cs` calls `ScoreKeeper.BeginRound` / `RecordWin` / `RecordMiss` and applies `DifficultyProgression` at Memorize start
+- [ ] **(hardware)** Play a 5-round session end-to-end and confirm difficulty curve feels right
+- [ ] **(operator)** Drop in audio assets and wire `AudioSource` clips for spawn / win / miss
+- [ ] **(operator)** Calibration/debug toggle in-game (extend `DebugOverlay.cs` to be hideable)
+
+### Exit criteria for Phase 3
+
+- Projected platform outlines are visibly stable from frame to frame (no more "shimmering edges").
+- A first-time visitor can play a short session without developer intervention.
+- All vision-service unit tests still pass, including the new smoothing tests.
 
 ## Phase 4 — Optimization and Robustness
 
