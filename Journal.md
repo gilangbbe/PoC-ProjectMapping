@@ -4,6 +4,152 @@ This document records key design decisions, deviations from [ProjectDocument.md]
 
 ---
 
+## 2026-05-07 — Phase 4: aggressive noise reduction, continuous-drop mechanic, and build-FPS parity
+
+### Why this entry exists
+
+Three pieces of operator feedback after Phase 3 shipped:
+
+1. *"The shape is so noisy. Sometimes it turns chaotic each frame."*
+   Chaikin + per-vertex EMA + DP simplification helped, but a perceptible
+   per-frame ripple remained — and on bad lighting frames the polygon
+   could still degenerate for a frame or two before the smoothing caught
+   up.
+2. *"Mechanic change: the ball drops in intervals, the round ends only
+   when the player makes the ball touch the spot. During the drop phase
+   keep the interaction dynamic — the player can move the object or make
+   that object apply physics to the ball while the balls drop. Also
+   introduce random obstacles."*
+3. *"FPS in the built player is much worse than in the Unity editor."*
+
+This entry covers the response to all three.
+
+### Vision-side: temporal mask voting (the dominant noise filter)
+
+Hypothesis: the contour smoothing fights symptoms, not the cause. The
+*binary mask itself* flickers from one frame to the next — pixels near
+threshold cross back and forth, especially under projector light. Once
+that mask is unstable, no amount of polygon-level smoothing can fully
+recover, because the contour vertex *count* changes between frames.
+
+Fix: a ring buffer of the most recent `temporal_window` binary masks in
+[BackgroundSubtractionDetector](vision-service/src/vision_service/inference.py).
+A pixel is only emitted as foreground if it crossed the threshold in at
+least `temporal_min_votes` of those frames. Defaults: window=5,
+min_votes=3. With these, a single bright noise frame is voted out
+entirely; a real object that just appeared takes 3 frames to "lock in"
+(matches `object_activation_frames=3` in the tracker, which is also
+bumped). This is dramatically more effective than morphology because
+it explicitly buys stability with latency, and the trade is tunable.
+
+### Vision-side: tracker stability gate
+
+Added in [tracking.py](vision-service/src/vision_service/tracking.py):
+when an update's centroid jump is below `stability_centroid_px` AND the
+area change is within `stability_area_ratio`, the EMA blend factor is
+multiplied by `stability_quiet_alpha_scale` (default 0.25). Effect: a
+stationary object's smoothed outline freezes hard instead of rippling
+on noise. A real motion exceeds the gate and the polygon tracks it at
+the configured alpha.
+
+Defaults retuned (and surfaced in `runtime.yaml`):
+
+| Knob | Old | New | Rationale |
+|---|---|---|---|
+| `polygon_ema_alpha` | 0.4 | 0.2 | More damping on the regular path |
+| `object_activation_frames` | 2 | 3 | Reject 1–2-frame transients |
+| `object_lost_grace_frames` | 5 | 8 | Don't drop on a single bad frame |
+| `min_area_px` | 800 | 1500 | Throw away small noise blobs |
+| `polygon_epsilon_ratio` | 0.01 | 0.015 | Slightly coarser polygons → fewer floppy edges |
+| `stability_centroid_px` | — | 6.0 | New stability gate |
+| `stability_area_ratio` | — | 0.10 | New stability gate |
+| `stability_quiet_alpha_scale` | — | 0.25 | New stability gate |
+| `bg.temporal_window` | — | 5 | New mask voting |
+| `bg.temporal_min_votes` | — | 3 | New mask voting |
+
+### Unity: continuous-drop mechanic + obstacles
+
+`GamePhaseController` was reworked. The `Drop` phase is renamed to
+`Play` and behaves very differently:
+
+* The ball is **respawned on a fixed `dropIntervalSeconds`** (default
+  2.5 s) and **also auto-respawned when it leaves the playfield**, so
+  the player isn't stuck waiting after a near-miss rolls off the table.
+* The round **only ends when the ball enters the target**. There is a
+  generous `playMaxSeconds` safety cap (60 s) recorded as a MISS.
+* Live colliders **stay updating** during Play (`freezeUpdates = false`)
+  so the player can keep nudging real objects to redirect the ball.
+  This is the key shift from Phase 3 where the level was snapshotted at
+  the start of Drop.
+* A new `ObstacleSpawner` MonoBehaviour spawns N (default 3) static
+  circular obstacles in the middle band of the playfield at the start
+  of Play, picked by a new `PlayfieldRandomizer.PickObstacles(...)`
+  helper that respects the ball/target spawn margins.
+
+Loose coupling preserved: the vision service knows nothing about
+obstacles or rounds; it just keeps emitting platforms. The new gameplay
+loop lives entirely in `GamePhaseController` + `ObstacleSpawner`.
+
+`config/game_rules.yaml memory_drop` reflects the new params:
+`drop_interval_seconds`, `play_max_seconds`, `obstacle_count`,
+`obstacle_radius_normalized`. The old `drop_timeout_seconds` is gone.
+
+### Unity: build-vs-editor FPS parity
+
+Two causes investigated:
+
+1. **Per-frame allocations in the hot path.** `DynamicColliderManager`
+   was creating a fresh `HashSet<string>`, `List<string>`, and `Vector2[]`
+   every map update — fine in editor (mono GC absorbs it) but visibly
+   stuttery in IL2CPP builds. Replaced with reusable scratch buffers
+   and a single trim-array per polygon length. Switched
+   `PolygonCollider2D.points = pts` (which copies) to `SetPath(0, ...)`
+   on a cached array.
+2. **Default Player Settings**. Builds run with VSync on by default and
+   no `Application.targetFrameRate`, so on a 60 Hz panel the player is
+   capped at 60 fps regardless of how fast the simulation actually runs;
+   on macOS, App Nap can throttle a backgrounded build to ~30 fps.
+   Added a tiny `RuntimePerf` MonoBehaviour that, on `Awake`, sets
+   `vSyncCount=0`, `targetFrameRate=120`,
+   `Screen.sleepTimeout=NeverSleep`, and `Time.fixedDeltaTime=0.02`.
+   Documented in `unity-game/README.md` how to attach it once in the
+   scene.
+
+### Tests
+
+* New: `tests/test_noise_reduction.py` — verifies single-frame flicker is
+  voted out, persistent objects survive the vote, and the stability
+  gate dampens stationary updates while letting real motion through.
+* Updated: existing `test_background_subtraction.py` cases pass
+  `temporal_window=1` to opt out of voting, since they are
+  single-frame fixtures.
+* Total: 47 tests passing on the project's `vision-service/.venv`.
+
+### What we explicitly did not do
+
+* **No statistical background model (MOG2/KNN).** Mask voting + the
+  stationary stability gate already kill the visible noise; a learned
+  background model would also drift the platforms into the background
+  if the player held still, which the current mechanic relies on.
+* **No per-track polygon-IoU change gate.** The stability gate's
+  centroid + area heuristic is cheaper and covers the same case
+  (stationary object, frame-to-frame ripple). We can revisit if a
+  partially-occluded object turns out to be a real failure mode.
+* **No IL2CPP forced switch** — that's a Player Settings question for
+  the operator, not something we want to enshrine in code yet.
+
+### Next
+
+* Capture a fresh background plate after the next room-light change and
+  re-tune `fg_threshold` if needed.
+* If the obstacle layout proves too crowded at obstacle_count=3, the
+  knob is in `game_rules.yaml`.
+* Profile the built player with the in-editor profiler attached
+  remotely once the noise complaint is verified resolved on the
+  physical setup.
+
+---
+
 ## 2026-05-06 — Phase 3: polygon smoothing + Memory Drop polish
 
 ### Why this entry exists

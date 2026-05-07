@@ -65,6 +65,35 @@ public class BallController : MonoBehaviour
         SetVisible(true);
     }
 
+    /// <summary>
+    /// Repositions the ball at its memorized spawn point and lets it fall
+    /// again. Used by the continuous-drop "play" phase, called either on a
+    /// fixed interval or whenever the ball falls off the playfield.
+    /// </summary>
+    public void RespawnAtMemorizedPosition()
+    {
+        SpawnForDrop();
+    }
+
+    /// <summary>
+    /// True once the ball has fallen below the playfield bottom edge by at
+    /// least one ball radius. Cheap to call every frame.
+    /// </summary>
+    public bool IsBelowPlayfield()
+    {
+        float r = radiusNormalized * Mathf.Min(worldSize.x, worldSize.y);
+        return transform.position.y < -r;
+    }
+
+    public bool IsOutOfPlayfield()
+    {
+        float r = radiusNormalized * Mathf.Min(worldSize.x, worldSize.y);
+        if (transform.position.y < -r) return true;
+        if (transform.position.x < -r) return true;
+        if (transform.position.x > worldSize.x + r) return true;
+        return false;
+    }
+
     public void Hide()
     {
         SetVisible(false);

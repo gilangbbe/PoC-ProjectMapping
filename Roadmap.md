@@ -147,7 +147,45 @@ prototype into a presentable demo.
 - A first-time visitor can play a short session without developer intervention.
 - All vision-service unit tests still pass, including the new smoothing tests.
 
-## Phase 4 — Optimization and Robustness
+## Phase 4 — Stability, Continuous-Drop Mechanic, and Build Performance
+
+Goal: address the three pieces of operator feedback after Phase 3 — residual
+shape noise, a more dynamic mechanic, and the Build-vs-Editor FPS gap.
+
+### Workstream A — Stronger noise reduction (vision-side)
+
+- [x] Temporal mask voting in `BackgroundSubtractionDetector` (`temporal_window`, `temporal_min_votes`)
+- [x] Stationary-object stability gate in `Tracker` (`stability_centroid_px`, `stability_area_ratio`, `stability_quiet_alpha_scale`)
+- [x] Tune defaults: `polygon_ema_alpha 0.4 → 0.2`, `object_activation_frames 2 → 3`, `object_lost_grace_frames 5 → 8`, `min_area_px 800 → 1500`, `polygon_epsilon_ratio 0.01 → 0.015`
+- [x] Tests: `tests/test_noise_reduction.py` (single-frame flicker rejected, persistent object survives, stability gate dampens stationary updates)
+- [ ] **(hardware)** Re-tune `fg_threshold` and `temporal_min_votes` against the room's current lighting
+
+### Workstream B — Continuous-drop mechanic + obstacles (Unity-side)
+
+- [x] `GamePhaseController.cs` rewrite: `Drop` → `Play` phase, ball respawns on `dropIntervalSeconds`, also auto-respawns on off-playfield, round ends only on target hit (or `playMaxSeconds` safety cap)
+- [x] Live colliders stay updating during Play (`freezeUpdates = false`) so the player can keep nudging objects
+- [x] `ObstacleSpawner.cs` — pooled static circular obstacles spawned at start of Play
+- [x] `PlayfieldRandomizer.PickObstacles(count, ball, target, minDistance)` helper
+- [x] `BallController.RespawnAtMemorizedPosition` + `IsOutOfPlayfield`
+- [x] `config/game_rules.yaml memory_drop`: replaced `drop_timeout_seconds` with `drop_interval_seconds`, `play_max_seconds`, `obstacle_count`, `obstacle_radius_normalized`
+- [ ] **(scene wiring)** In `MainScene.unity`, attach `ObstacleSpawner` to a new GameObject, drag onto `GamePhaseController.obstacleSpawner`, set sprite/colour
+- [ ] **(hardware)** Play a 5-round session end-to-end with obstacles and confirm the difficulty curve still feels right
+
+### Workstream C — Build-vs-Editor FPS parity
+
+- [x] `DynamicColliderManager.cs`: removed per-frame `HashSet`/`List`/`Vector2[]` allocations; reused trim arrays for `SetPath` / `SetPositions`
+- [x] `RuntimePerf.cs` — sets `vSyncCount=0`, `targetFrameRate=120`, `Screen.sleepTimeout=NeverSleep`, `Time.fixedDeltaTime=0.02` on `Awake`
+- [x] Documented Player Settings recommendations in `unity-game/README.md`
+- [ ] **(operator)** Profile a built player with the Unity Profiler attached remotely and confirm parity with editor
+
+### Exit criteria for Phase 4
+
+- The projected outline of a stationary object is locked in place (no visible per-frame ripple).
+- A round of Memory Drop runs continuously, ending only when the player makes the ball touch the target, with obstacles increasing the challenge.
+- A built player runs at the same frame rate as the Unity editor on the same machine.
+- All vision-service unit tests still pass.
+
+## Phase 5 — Optimization and Robustness
 
 - [ ] Per-stage latency benchmarks via `tools/benchmark_latency.py`
 - [ ] Core ML / ONNX export of selected model

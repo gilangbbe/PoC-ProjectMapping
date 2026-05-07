@@ -24,6 +24,14 @@ public class DynamicColliderManager : MonoBehaviour
     private readonly Dictionary<string, GameObject> _live = new Dictionary<string, GameObject>();
     private readonly Stack<GameObject> _pool = new Stack<GameObject>();
 
+    // Reused per-frame buffers to keep `OnMapUpdated` allocation-free; this
+    // matters in standalone player builds where IL2CPP's GC is more punishing
+    // than the editor's mono GC.
+    private readonly HashSet<string> _seenScratch = new HashSet<string>();
+    private readonly List<string> _staleScratch = new List<string>();
+    private Vector2[] _pointsScratch = new Vector2[64];
+    private Vector3[] _linePointsScratch = new Vector3[64];
+
     private void OnEnable()
     {
         if (state != null) state.OnMapUpdated += OnMapUpdated;
@@ -38,25 +46,25 @@ public class DynamicColliderManager : MonoBehaviour
     {
         if (freezeUpdates) return;
 
-        var seen = new HashSet<string>();
+        _seenScratch.Clear();
         if (update.objects != null)
         {
             foreach (var obj in update.objects)
             {
                 if (obj.polygon_normalized_flat == null || obj.polygon_normalized_flat.Length < 6) continue;
-                seen.Add(obj.object_id);
+                _seenScratch.Add(obj.object_id);
                 var go = GetOrCreate(obj.object_id);
                 ApplyPolygon(go, obj);
             }
         }
 
         // Remove objects no longer present (or explicitly removed).
-        var stale = new List<string>();
+        _staleScratch.Clear();
         foreach (var kv in _live)
         {
-            if (!seen.Contains(kv.Key)) stale.Add(kv.Key);
+            if (!_seenScratch.Contains(kv.Key)) _staleScratch.Add(kv.Key);
         }
-        foreach (var id in stale) Recycle(id);
+        for (int i = 0; i < _staleScratch.Count; i++) Recycle(_staleScratch[i]);
     }
 
     private GameObject GetOrCreate(string id)
@@ -90,21 +98,48 @@ public class DynamicColliderManager : MonoBehaviour
     {
         go.name = $"{obj.class_label}:{obj.object_id}";
         int n = obj.polygon_normalized_flat.Length / 2;
-        var pts = new Vector2[n];
+        if (_pointsScratch.Length < n)
+        {
+            _pointsScratch = new Vector2[Mathf.NextPowerOfTwo(n)];
+            _linePointsScratch = new Vector3[_pointsScratch.Length];
+        }
         for (int i = 0; i < n; i++)
         {
             float nx = obj.polygon_normalized_flat[i * 2];
             float ny = obj.polygon_normalized_flat[i * 2 + 1];
-            pts[i] = new Vector2(nx * worldSize.x, (1f - ny) * worldSize.y);
+            float wx = nx * worldSize.x;
+            float wy = (1f - ny) * worldSize.y;
+            _pointsScratch[i] = new Vector2(wx, wy);
+            _linePointsScratch[i] = new Vector3(wx, wy, 0f);
         }
         var col = go.GetComponent<PolygonCollider2D>();
-        col.points = pts;
+        // PolygonCollider2D.SetPath needs an array of exactly the path
+        // length; we keep a single resizable trim buffer to avoid per-frame
+        // allocations in the hot path.
+        col.pathCount = 1;
+        col.SetPath(0, TrimTo(_pointsScratch, n));
 
         var lr = go.GetComponent<LineRenderer>();
         lr.positionCount = n;
-        for (int i = 0; i < n; i++)
-        {
-            lr.SetPosition(i, new Vector3(pts[i].x, pts[i].y, 0f));
-        }
+        lr.SetPositions(TrimTo3(_linePointsScratch, n));
+    }
+
+    // Cached trimmed arrays sized to the most recent polygon length so the
+    // SetPath / SetPositions calls do not allocate every frame.
+    private Vector2[] _trimmedPoints = System.Array.Empty<Vector2>();
+    private Vector3[] _trimmedLine = System.Array.Empty<Vector3>();
+
+    private Vector2[] TrimTo(Vector2[] src, int n)
+    {
+        if (_trimmedPoints.Length != n) _trimmedPoints = new Vector2[n];
+        System.Array.Copy(src, _trimmedPoints, n);
+        return _trimmedPoints;
+    }
+
+    private Vector3[] TrimTo3(Vector3[] src, int n)
+    {
+        if (_trimmedLine.Length != n) _trimmedLine = new Vector3[n];
+        System.Array.Copy(src, _trimmedLine, n);
+        return _trimmedLine;
     }
 }

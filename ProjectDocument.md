@@ -516,9 +516,29 @@ Fallback backend (background subtraction):
 - Compute `|live - reference|`.
 - Threshold at `inference.background_subtraction.fg_threshold` (default `25` on a 0–255 scale).
 - Apply morphological close → open with `morph_kernel_px` to remove shadow noise and projector flicker.
+- **Phase 4: temporal mask voting.** Keep a ring buffer of the last `temporal_window` binary masks (default 5); a pixel only counts as foreground if it crossed the threshold in at least `temporal_min_votes` (default 3) of those frames. This is the dominant noise filter — single-frame flicker is voted out before contour extraction.
 - Drop connected components below `postprocess.min_area_px`.
 - Each surviving component becomes one detection labelled `platform` with `class_id = 0`.
 - Selected by setting `inference.backend: "background_subtraction"` in `runtime.yaml`. Useful when no GPU/MPS is available or when debugging the rest of the pipeline without ML latency.
+
+### 8.1.1 Tracker stability (Phase 4)
+
+Both backends feed into the same tracker. After greedy IoU matching, the
+tracker runs:
+
+1. **Per-vertex polygon EMA** (Phase 3) — resamples the new contour to a
+   common point count and blends with the smoothed polygon using
+   `polygon_ema_alpha` (default `0.2`).
+2. **Stationary-object stability gate** (Phase 4) — if the centroid jump
+   is below `stability_centroid_px` AND the area change is within
+   `stability_area_ratio`, the EMA alpha is multiplied by
+   `stability_quiet_alpha_scale` (default `0.25`). Effect: a stationary
+   object's outline freezes hard instead of rippling on noise. A real
+   motion exceeds the gate and tracks normally.
+
+Combined with `object_activation_frames=3` and `object_lost_grace_frames=8`,
+this rejects per-frame flicker without introducing visible lag for real
+motion.
 
 ### 8.2 Segmentation Classes
 
@@ -712,7 +732,12 @@ Suggested thresholds:
 
 ### 11.1 The First Game: Memory Drop
 
-Memory Drop is a single-ball, single-target physics puzzle that exercises every part of the pipeline.
+Memory Drop is a single-target physics puzzle that exercises every part of
+the pipeline. **Phase 4 redesign**: the round no longer ends after a single
+ball drop — instead the ball is dropped on a fixed interval and the round
+only resolves when the player makes the ball touch the target. The player
+keeps interacting with their physical objects throughout, and random
+obstacles add difficulty.
 
 State machine (owned by Unity, see [`unity-game/Assets/Scripts/GamePhaseController.cs`](unity-game/Assets/Scripts/GamePhaseController.cs)):
 
@@ -721,13 +746,14 @@ State machine (owned by Unity, see [`unity-game/Assets/Scripts/GamePhaseControll
 | `Idle`      | until player starts     | streams platforms continuously                 | shows title / "press space" prompt                                          |
 | `Memorize`  | 3 s                     | streams platforms continuously (debug only)    | randomly picks ball spawn + target spot, projects them brightly, no physics |
 | `Build`     | 15 s                    | streams platforms continuously (live preview)  | hides ball/target, projects countdown + faint outlines of detected platforms|
-| `Drop`      | up to 10 s              | snapshots last platform map; updates frozen    | spawns ball with `Rigidbody2D` + gravity at memorized position; runs physics|
+| `Play`      | up to `play_max_seconds` (60 s safety cap) | **continues to stream platforms; colliders update live** | **continuous-drop**: ball respawns every `drop_interval_seconds` (and on off-playfield); spawns N obstacles; round ends only when ball enters target |
 | `Result`    | 3 s                     | streams platforms continuously                 | reveals target spot; "WIN" if ball entered the trigger, otherwise "MISS"     |
 
 Spawn rules:
 
 - Ball spawn is sampled uniformly inside the upper third of the normalized playfield.
 - Target spot is sampled uniformly inside the lower third, with a minimum normalized distance from the ball spawn (default `0.4`) so the puzzle is non-trivial.
+- Obstacles (Phase 4) are sampled in the middle band, avoiding the ball-spawn and target by `min_spawn_distance_normalized * 0.4` and avoiding each other by the same margin.
 - A configurable RNG seed in `config/game_rules.yaml` makes rounds reproducible during development.
 
 ### 11.2 Object-to-Game Mapping
@@ -752,7 +778,8 @@ Rules:
 - Apply collider padding in the mapper where possible.
 - Use object pooling to avoid allocation spikes.
 - Update colliders only when geometry changes enough to matter.
-- During the `Drop` phase, the `DynamicColliderManager` enters "frozen" mode: incoming map updates are buffered but not applied so the ball sees a stable level.
+- **Phase 4**: during the `Play` phase the `DynamicColliderManager` keeps updating live so the player can keep nudging real objects to redirect the ball. The `freezeUpdates` flag still exists for any future game that wants a snapshotted level.
+- **Phase 4 perf**: hot-path scratch buffers (`HashSet`, `List`, `Vector2[]`, `Vector3[]`) are reused across frames to keep the standalone player allocation-free.
 
 ### 11.4 Gameplay Stability Rules
 
@@ -762,7 +789,7 @@ To prevent jittery gameplay:
 - Keep colliders alive briefly when detections flicker.
 - Use visual interpolation for projected object highlights.
 - Separate debug visualization from gameplay colliders.
-- The Build phase tolerates flicker; the Drop phase uses a frozen snapshot so any flicker is irrelevant to physics.
+- The vision-side stability gate (Phase 4) freezes a stationary object's smoothed polygon, so the colliders the ball sees are visually stable even with live updates.
 
 ## 12. Configuration Files
 
@@ -794,14 +821,24 @@ inference:
     input_size: 640
     confidence_threshold: 0.35
     iou_threshold: 0.5
+    background_subtraction:
+        fg_threshold: 25
+        morph_kernel_px: 5
+        blur_kernel_px: 5
+        temporal_window: 5            # mask voting window (Phase 4)
+        temporal_min_votes: 3         # mask voting threshold (Phase 4)
+        dilate_kernel_px: 0
 postprocess:
-    min_area_px: 800
-    polygon_epsilon_ratio: 0.01
-    chaikin_iterations: 2          # spatial corner smoothing (Phase 3)
-    polygon_ema_alpha: 0.4         # temporal per-vertex EMA (Phase 3)
-    polygon_resample_points: 64    # used by the temporal EMA
-    object_activation_frames: 2
-    object_lost_grace_frames: 5
+    min_area_px: 1500                  # raised in Phase 4 to drop noise
+    polygon_epsilon_ratio: 0.015
+    chaikin_iterations: 2              # spatial corner smoothing (Phase 3)
+    polygon_ema_alpha: 0.2             # temporal per-vertex EMA (Phase 4: 0.4 → 0.2)
+    polygon_resample_points: 64
+    stability_centroid_px: 6.0         # stability gate (Phase 4)
+    stability_area_ratio: 0.10         # stability gate (Phase 4)
+    stability_quiet_alpha_scale: 0.25  # stability gate (Phase 4)
+    object_activation_frames: 3        # raised in Phase 4
+    object_lost_grace_frames: 8        # raised in Phase 4
 output:
     map_update_rate_hz: 30
     transport: "websocket"
@@ -976,6 +1013,64 @@ Exit criteria:
 - Projected platform outlines are visibly stable from frame to frame (no
   more "shimmering edges" feedback from Phase 2).
 
+### Phase 4: Stability, Continuous-Drop Mechanic, and Build Performance
+
+Goal: address the three pieces of operator feedback after Phase 3 — the
+shape was still "noisy / chaotic each frame", a request to make the game
+mechanic continuous and dynamic with obstacles, and the standalone build
+ran much slower than the editor.
+
+Tasks (vision-side, noise reduction):
+
+- **Temporal mask voting** in `BackgroundSubtractionDetector`: ring buffer
+  of the last `temporal_window` binary masks; a pixel only counts as
+  foreground if it crossed the threshold in at least `temporal_min_votes`
+  of those frames. Defaults: 5 / 3.
+- **Stationary-object stability gate** in `Tracker`: when a detection's
+  centroid jump is below `stability_centroid_px` AND area change is within
+  `stability_area_ratio`, the EMA alpha is multiplied by
+  `stability_quiet_alpha_scale`. Effect: a held-still object's outline
+  freezes hard.
+- Retuned defaults: `polygon_ema_alpha 0.4 → 0.2`, `object_activation_frames 2 → 3`,
+  `object_lost_grace_frames 5 → 8`, `min_area_px 800 → 1500`,
+  `polygon_epsilon_ratio 0.01 → 0.015`.
+
+Tasks (Unity-side, continuous-drop mechanic):
+
+- `GamePhaseController` rework: `Drop` phase becomes `Play`. The ball is
+  respawned every `dropIntervalSeconds` (and immediately if it falls off
+  the playfield). The round only ends when the ball enters the target,
+  with `playMaxSeconds` as a safety cap. Live colliders **stay updating**
+  during Play so the player can keep nudging real objects.
+- `ObstacleSpawner` MonoBehaviour: pooled static circular obstacles
+  spawned at the start of Play, picked by a new
+  `PlayfieldRandomizer.PickObstacles(...)` helper.
+- `BallController.RespawnAtMemorizedPosition` + `IsOutOfPlayfield`.
+- `config/game_rules.yaml memory_drop`: `drop_timeout_seconds` is replaced
+  by `drop_interval_seconds`, `play_max_seconds`, `obstacle_count`,
+  `obstacle_radius_normalized`.
+
+Tasks (Unity-side, build performance):
+
+- `DynamicColliderManager` allocation cleanup: reusable scratch buffers
+  for `HashSet`/`List`/`Vector2[]`/`Vector3[]`; `SetPath` instead of
+  `points = ...` to avoid implicit copies.
+- `RuntimePerf` MonoBehaviour: forces `vSyncCount=0`, `targetFrameRate=120`,
+  `Screen.sleepTimeout=NeverSleep`, `Time.fixedDeltaTime=0.02` on `Awake`.
+- Player Settings checklist documented in `unity-game/README.md`
+  (Run-In-Background, IL2CPP, Metal, VSync off in Quality).
+
+Exit criteria for Phase 4:
+
+- The projected outline of a stationary object is locked in place (no
+  visible per-frame ripple).
+- A round of Memory Drop runs continuously, ending only when the player
+  makes the ball touch the target, with obstacles increasing the
+  challenge.
+- A built standalone player runs at the same frame rate as the Unity
+  editor on the same machine.
+- All vision-service unit tests still pass (47 at the end of Phase 4).
+
 ### Phase 4: Optimization and Robustness
 
 Goal: Improve latency, stability, and reliability.
@@ -1061,6 +1156,27 @@ Use logs and debug overlays to show live latency.
 - Parse network messages off the main thread.
 - Apply Unity object changes on the main thread.
 - Keep debug rendering optional.
+
+### 16.3 Build vs Editor parity (Phase 4)
+
+The Unity editor hides two whole categories of perf cost that bite the
+standalone player. Both are now addressed in code + docs:
+
+1. **Hot-path allocations.** `DynamicColliderManager` reuses scratch
+   buffers (`HashSet`, `List`, per-polygon trim arrays) instead of
+   allocating per map update. The editor's mono GC absorbs that churn;
+   IL2CPP in a built player does not.
+2. **Frame-rate caps and OS throttling.** The default Player Settings
+   ship with VSync on, no `Application.targetFrameRate`, and (on macOS)
+   App Nap can throttle a backgrounded build to ~30 fps. The
+   `RuntimePerf` MonoBehaviour sets `vSyncCount=0`,
+   `targetFrameRate=120`, `Screen.sleepTimeout=NeverSleep`, and
+   `Time.fixedDeltaTime=0.02` on `Awake` so a built player matches the
+   editor.
+
+See [`unity-game/README.md`](unity-game/README.md) §"Build performance"
+for the corresponding Player Settings checklist (Run In Background,
+IL2CPP scripting backend, Metal graphics API, VSync off in Quality).
 - Avoid high-vertex colliders.
 
 ### 16.3 Network Performance

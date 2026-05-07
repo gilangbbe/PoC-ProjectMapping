@@ -82,6 +82,9 @@ class Pipeline:
             fg_threshold=int(bg_raw.get("fg_threshold", 25)),
             morph_kernel_px=int(bg_raw.get("morph_kernel_px", 5)),
             blur_kernel_px=int(bg_raw.get("blur_kernel_px", 5)),
+            temporal_window=int(bg_raw.get("temporal_window", 5)),
+            temporal_min_votes=int(bg_raw.get("temporal_min_votes", 3)),
+            dilate_kernel_px=int(bg_raw.get("dilate_kernel_px", 0)),
         )
         self.inference_cfg = InferenceConfig(
             enabled=bool(inf_cfg.get("enabled", True)),
@@ -109,10 +112,13 @@ class Pipeline:
 
         post_cfg = runtime_cfg["postprocess"]
         self.tracker = Tracker(TrackerConfig(
-            activation_frames=int(post_cfg.get("object_activation_frames", 2)),
-            lost_grace_frames=int(post_cfg.get("object_lost_grace_frames", 5)),
-            polygon_ema_alpha=float(post_cfg.get("polygon_ema_alpha", 0.4)),
+            activation_frames=int(post_cfg.get("object_activation_frames", 3)),
+            lost_grace_frames=int(post_cfg.get("object_lost_grace_frames", 8)),
+            polygon_ema_alpha=float(post_cfg.get("polygon_ema_alpha", 0.2)),
             polygon_resample_points=int(post_cfg.get("polygon_resample_points", 64)),
+            stability_centroid_px=float(post_cfg.get("stability_centroid_px", 6.0)),
+            stability_area_ratio=float(post_cfg.get("stability_area_ratio", 0.10)),
+            stability_quiet_alpha_scale=float(post_cfg.get("stability_quiet_alpha_scale", 0.25)),
         ))
 
         self.calibration = calib_module.load(

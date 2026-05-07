@@ -19,10 +19,10 @@ for the design.
 ### Memory Drop game loop (Phase 2)
 | File | Role |
 |------|------|
-| `Assets/Scripts/GamePhaseController.cs` | Idle → Memorize → Build → Drop → Result state machine |
-| `Assets/Scripts/PlayfieldRandomizer.cs` | Randomly picks ball-spawn + target positions in normalized playfield coords |
-| `Assets/Scripts/BallController.cs` | `Rigidbody2D` ball; physics activated only at the start of Drop. Optional `TrailRenderer` hook. |
-| `Assets/Scripts/TargetZone.cs` | Trigger collider that detects the ball entering during Drop. Pulses while visible. |
+| `Assets/Scripts/GamePhaseController.cs` | Idle → Memorize → Build → **Play** → Result state machine. **Phase 4**: Drop renamed to Play; ball respawns on `dropIntervalSeconds`; round only ends on target hit (or `playMaxSeconds` safety cap). Live colliders stay updating during Play. |
+| `Assets/Scripts/PlayfieldRandomizer.cs` | Randomly picks ball-spawn + target positions in normalized playfield coords. **Phase 4**: also picks obstacle positions in the middle band. |
+| `Assets/Scripts/BallController.cs` | `Rigidbody2D` ball; physics activated only at the start of Play. Optional `TrailRenderer` hook. **Phase 4**: `RespawnAtMemorizedPosition` + `IsOutOfPlayfield` for continuous drops. |
+| `Assets/Scripts/TargetZone.cs` | Trigger collider that detects the ball entering during Play. Pulses while visible. |
 | `Assets/Scripts/GameHud.cs` | IMGUI overlay showing current phase, countdown, last result, score block |
 
 ### Memory Drop polish (Phase 3)
@@ -31,6 +31,12 @@ for the design.
 | `Assets/Scripts/ScoreKeeper.cs` | Round counter + wins/misses + current/best streak. Press `R` during Idle to reset. |
 | `Assets/Scripts/DifficultyProgression.cs` | Per-round decay of memorize/build durations; per-round growth of minimum ball↔target distance |
 | `Assets/Scripts/ResultFlash.cs` | Full-screen green/red flash on WIN/MISS, fades out over ~0.6 s |
+
+### Continuous drop + performance (Phase 4)
+| File | Role |
+|------|------|
+| `Assets/Scripts/ObstacleSpawner.cs` | Pooled static circular obstacles spawned at the start of Play to add difficulty |
+| `Assets/Scripts/RuntimePerf.cs` | Forces `vSyncCount=0`, `targetFrameRate=120`, `Screen.sleepTimeout=NeverSleep`, `Time.fixedDeltaTime=0.02` so a built player matches the editor's frame rate |
 
 ## Scene setup (Memory Drop)
 
@@ -51,13 +57,34 @@ for the design.
 8. On **GameDirector → GameHud**, drag `ScoreKeeper` into the `Score Keeper` slot.
 9. Optionally add a `TrailRenderer` to **Ball**, then drag it into `BallController.trail`.
 
+### Phase 4 wiring (continuous drop + obstacles + perf)
+
+10. Add a **GameDirector** child object **ObstacleSpawner** with the `ObstacleSpawner` component. Assign a small filled-circle `Sprite` to `Obstacle Sprite` and pick a contrasting `Obstacle Color` (default orange).
+11. On **GameDirector → GamePhaseController**, drag the `ObstacleSpawner` into the `Obstacle Spawner` slot. Set `Obstacle Count` (default 3), `Drop Interval Seconds` (default 2.5), and `Play Max Seconds` (default 60).
+12. Add a top-level **PerfManager** GameObject and attach `RuntimePerf`. Defaults are good for the projector rig; adjust `Target Frame Rate` if your monitor is 60 Hz.
+
+## Build performance
+
+If a built player feels slower than the editor:
+
+1. Confirm `RuntimePerf` is in the scene (it disables vsync and raises the frame-rate cap at runtime).
+2. In `Edit → Project Settings → Player`:
+   - Set **Run In Background** to **true** (so projector use isn't throttled by App Nap on macOS).
+   - Set **Scripting Backend** to **IL2CPP** for the standalone target — slower to build but faster physics + GC than Mono.
+   - Disable **Auto Graphics API** and pin to **Metal** on macOS for predictable timings.
+3. In `Edit → Project Settings → Quality`:
+   - Set **VSync Count** to **Don't Sync** (this is also enforced by `RuntimePerf` at runtime, but keeping the project setting matched avoids surprises).
+4. Profile the running build with `Window → Analysis → Profiler` set to **Standalone Player** (autoconnect) — the per-frame allocations in `DynamicColliderManager` are the most likely regression hot-spot if it ever creeps back.
+
 ## Notes
 
 - `polygon_normalized_flat` (a flat `float[]`) is the field Unity actually
   reads — `JsonUtility` cannot deserialise jagged arrays. The nested
   `polygon_normalized` is still in the wire format for tooling.
-- During the Drop phase, `DynamicColliderManager` enters frozen mode so the
-  ball collides with a stable snapshot of the player's platforms.
+- During the Play phase, `DynamicColliderManager` keeps updating colliders
+  live so the player can keep nudging real objects to redirect the ball
+  (Phase 4 mechanic). The `freezeUpdates` flag is still in the API for
+  any future game that wants a snapshotted level.
 - Memory Drop only needs foreground vs background segmentation, but the
   vision service ships YOLOv8-seg as the **default** backend run in a
   class-agnostic mode (every detected mask is relabelled `platform`). This

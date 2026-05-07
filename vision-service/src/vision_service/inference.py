@@ -54,6 +54,18 @@ class BackgroundSubtractionConfig:
     # extraction. Mirrors `postprocess.min_area_px` but expressed as a ratio
     # so it tracks the input resolution.
     min_area_ratio: float = 0.002
+    # ---- temporal noise reduction (Phase 4) -----------------------------
+    # Number of recent binary masks kept in a ring buffer. A pixel is only
+    # considered foreground if it crosses the threshold in at least
+    # ``temporal_min_votes`` of the last ``temporal_window`` frames. This is
+    # the single most effective knob for killing per-frame mask flicker
+    # without paying for a full statistical background model. Set window=1
+    # to disable.
+    temporal_window: int = 5
+    temporal_min_votes: int = 3
+    # Optional dilation applied after morphological cleanup. Helps glue
+    # together fragments of a single object that the diff barely missed.
+    dilate_kernel_px: int = 0
 
 
 @dataclass
@@ -161,6 +173,10 @@ class BackgroundSubtractionDetector:
         self._reference_gray = self._to_gray(reference)
         self._reference_gray = self._blur(self._reference_gray)
         self._typical_area = max(self._postprocess.min_area_px * 4, 1)
+        # Ring buffer of recent binary masks for temporal voting.
+        self._mask_history: list[np.ndarray] = []
+        self._history_max = max(1, int(self.config.temporal_window))
+        self._min_votes = max(1, min(int(self.config.temporal_min_votes), self._history_max))
 
     # ---- helpers ---------------------------------------------------------
     @staticmethod
@@ -187,16 +203,43 @@ class BackgroundSubtractionDetector:
 
     def _morph(self, mask: np.ndarray) -> np.ndarray:
         k = self.config.morph_kernel_px
-        if k <= 1:
+        d = self.config.dilate_kernel_px
+        if k <= 1 and d <= 1:
             return mask
         try:  # pragma: no cover
             import cv2  # type: ignore
-            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+            if k > 1:
+                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+                mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+                mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+            if d > 1:
+                dk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))
+                mask = cv2.dilate(mask, dk)
             return mask
         except Exception:
             return mask
+
+    def _temporal_vote(self, mask: np.ndarray) -> np.ndarray:
+        """Append the new binary mask to the ring buffer and return a stable
+        mask where each pixel is on iff it was on in at least
+        ``temporal_min_votes`` of the last ``temporal_window`` frames.
+
+        With window=1 this is the identity (voting disabled). With
+        window=5/min=3 it eliminates blobs that flicker on for 1–2 frames
+        — the dominant source of “chaotic each frame” shapes.
+        """
+        bin_mask = (mask > 0).astype(np.uint8)
+        self._mask_history.append(bin_mask)
+        if len(self._mask_history) > self._history_max:
+            self._mask_history.pop(0)
+        if self._history_max <= 1 or self._min_votes <= 1:
+            return (bin_mask * 255).astype(np.uint8)
+        # Sum the ring buffer pixel-wise (cheap: at most window frames).
+        votes = np.zeros_like(bin_mask, dtype=np.uint8)
+        for m in self._mask_history:
+            votes += m
+        stable = (votes >= self._min_votes).astype(np.uint8) * 255
+        return stable
 
     # ---- public API ------------------------------------------------------
     def detect(self, frame: np.ndarray) -> list[Detection]:
@@ -212,6 +255,10 @@ class BackgroundSubtractionDetector:
         diff = np.abs(gray.astype(np.int16) - self._reference_gray.astype(np.int16)).astype(np.uint8)
         mask = (diff >= self.config.fg_threshold).astype(np.uint8) * 255
         mask = self._morph(mask)
+        # Temporal voting kills per-frame flicker that morphology alone
+        # cannot — a pixel is only declared foreground if it survived in
+        # several recent frames.
+        mask = self._temporal_vote(mask)
         return self._mask_to_detections(mask)
 
     # ---- contour extraction ---------------------------------------------

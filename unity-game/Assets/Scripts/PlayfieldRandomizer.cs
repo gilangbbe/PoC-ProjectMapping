@@ -39,6 +39,43 @@ public class PlayfieldRandomizer : MonoBehaviour
         return (ball, target);
     }
 
+    /// <summary>
+    /// Sample <paramref name="count"/> obstacle positions in the middle band
+    /// of the playfield, avoiding the ball-spawn point and the target by at
+    /// least <paramref name="minDistance"/> normalized units, and avoiding
+    /// each other by the same margin. Returns however many it could place
+    /// inside <see cref="maxAttempts"/> per slot — never blocks.
+    /// </summary>
+    public System.Collections.Generic.List<Vector2> PickObstacles(
+        int count, Vector2 ballPos, Vector2 targetPos, float minDistance)
+    {
+        var picked = new System.Collections.Generic.List<Vector2>(count);
+        // Middle band sits between the ball and target Y ranges.
+        var midYRange = new Vector2(ballSpawnYRange.y + 0.02f, targetSpawnYRange.x - 0.02f);
+        if (midYRange.y <= midYRange.x)
+        {
+            midYRange = new Vector2(0.35f, 0.60f);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                var p = SamplePoint(midYRange);
+                if (Vector2.Distance(p, ballPos) < minDistance) continue;
+                if (Vector2.Distance(p, targetPos) < minDistance) continue;
+                bool tooClose = false;
+                for (int j = 0; j < picked.Count; j++)
+                {
+                    if (Vector2.Distance(p, picked[j]) < minDistance) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+                picked.Add(p);
+                break;
+            }
+        }
+        return picked;
+    }
+
     private Vector2 SamplePoint(Vector2 yRange)
     {
         float x = Lerp(xRange.x, xRange.y, (float)_rng.NextDouble());

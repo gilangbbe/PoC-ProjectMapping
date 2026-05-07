@@ -42,7 +42,8 @@ def test_single_foreground_rectangle_is_detected():
     det = BackgroundSubtractionDetector(
         bg,
         BackgroundSubtractionConfig(
-            fg_threshold=20, morph_kernel_px=0, blur_kernel_px=0, min_area_ratio=0.01
+            fg_threshold=20, morph_kernel_px=0, blur_kernel_px=0, min_area_ratio=0.01,
+            temporal_window=1, temporal_min_votes=1,
         ),
     )
     detections = det.detect(live)
@@ -66,7 +67,8 @@ def test_two_separate_objects_yield_two_detections():
     det = BackgroundSubtractionDetector(
         bg,
         BackgroundSubtractionConfig(
-            fg_threshold=20, morph_kernel_px=0, blur_kernel_px=0, min_area_ratio=0.005
+            fg_threshold=20, morph_kernel_px=0, blur_kernel_px=0, min_area_ratio=0.005,
+            temporal_window=1, temporal_min_votes=1,
         ),
     )
     detections = det.detect(live)

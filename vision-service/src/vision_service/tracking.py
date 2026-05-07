@@ -20,17 +20,26 @@ BBox = tuple[float, float, float, float]  # x, y, w, h
 @dataclass
 class TrackerConfig:
     iou_match_threshold: float = 0.3
-    activation_frames: int = 2
-    lost_grace_frames: int = 5
+    activation_frames: int = 3
+    lost_grace_frames: int = 8
     # Exponential-moving-average factor for per-vertex temporal smoothing of
     # the contour. 1.0 disables smoothing (use the raw detection); 0.0 freezes
-    # the polygon at its first observation. 0.4 gives a noticeably calmer
-    # outline without adding visible lag.
-    polygon_ema_alpha: float = 0.4
+    # the polygon at its first observation. 0.2 gives a calm outline that
+    # still catches real motion within ~5 frames.
+    polygon_ema_alpha: float = 0.2
     # Number of samples used when resampling polygons to a common length
     # before EMA. Higher = smoother edges, slightly more CPU. 64 is plenty
     # for objects rendered at projector resolution.
     polygon_resample_points: int = 64
+    # Stability gate: if the centroid jump between consecutive frames is
+    # below ``stability_centroid_px`` *and* the area ratio is within
+    # ``stability_area_ratio``, the new detection is treated as "the same
+    # shape, just noise" and the polygon is barely updated (alpha is
+    # multiplied by ``stability_quiet_alpha_scale``). This keeps a
+    # stationary object's outline from rippling between frames.
+    stability_centroid_px: float = 6.0
+    stability_area_ratio: float = 0.10
+    stability_quiet_alpha_scale: float = 0.25
 
 
 @dataclass
@@ -150,9 +159,23 @@ class Tracker:
 
     def _update_matched(self, track: Track, det: Detection) -> None:
         prev_centroid = track.detection.centroid_camera_px
+        prev_area = max(track.detection.area_camera_px, 1.0)
+        # Decide on the effective EMA alpha for this update. If the object
+        # looks stationary (small centroid jump, similar area) we treat the
+        # frame-to-frame jitter as noise and barely move the smoothed
+        # polygon. This is what the operator perceives as a "stable shape".
+        alpha = self.config.polygon_ema_alpha
+        dx = det.centroid_camera_px[0] - prev_centroid[0]
+        dy = det.centroid_camera_px[1] - prev_centroid[1]
+        centroid_jump = (dx * dx + dy * dy) ** 0.5
+        area_ratio = abs(det.area_camera_px - prev_area) / prev_area
+        if (
+            centroid_jump <= self.config.stability_centroid_px
+            and area_ratio <= self.config.stability_area_ratio
+        ):
+            alpha = alpha * self.config.stability_quiet_alpha_scale
         # Temporal polygon smoothing: resample the new detection to the same
         # vertex count as the smoothed polygon, then blend per-vertex.
-        alpha = self.config.polygon_ema_alpha
         n = self.config.polygon_resample_points
         if (
             0.0 <= alpha < 1.0
@@ -177,10 +200,7 @@ class Tracker:
         track.consecutive_hits += 1
         track.consecutive_misses = 0
         track.age_frames += 1
-        track.velocity_per_frame = (
-            det.centroid_camera_px[0] - prev_centroid[0],
-            det.centroid_camera_px[1] - prev_centroid[1],
-        )
+        track.velocity_per_frame = (dx, dy)
         track.last_centroid = det.centroid_camera_px
         if track.consecutive_hits >= self.config.activation_frames:
             track.state = STATE_ACTIVE

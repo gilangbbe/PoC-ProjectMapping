@@ -25,11 +25,20 @@ classes:
 memory_drop:
   memorize_seconds: 3.0
   build_seconds: 15.0
-  drop_timeout_seconds: 10.0
+  # Phase 4: continuous-drop redesign. The ball is respawned every
+  # `drop_interval_seconds` and the round only ends when the ball touches
+  # the target. `play_max_seconds` is a safety cap so a stuck round
+  # eventually terminates as a MISS.
+  drop_interval_seconds: 2.5
+  play_max_seconds: 60.0
   result_seconds: 3.0
   ball_radius_normalized: 0.025
   target_radius_normalized: 0.05
   min_spawn_distance_normalized: 0.4
   ball_spawn_y_range_normalized: [0.05, 0.30]
   target_spawn_y_range_normalized: [0.65, 0.92]
+  # Random obstacles spawned at the start of each Play phase to add fun
+  # and difficulty. Set count: 0 to disable.
+  obstacle_count: 3
+  obstacle_radius_normalized: 0.04
   rng_seed: null   # null => non-deterministic; set an int for reproducible rounds

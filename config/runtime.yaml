@@ -41,9 +41,18 @@ inference:
     morph_kernel_px: 5
     # Optional blur applied to both reference and live frames before diffing.
     blur_kernel_px: 5
+    # Temporal mask voting — Phase 4. A pixel must look "foreground" in
+    # at least `temporal_min_votes` of the last `temporal_window` frames
+    # before it is allowed into the contour stage. This is the dominant
+    # noise filter; tune `temporal_min_votes` up if the playfield still
+    # flickers, down if motion lags too much. Set window=1 to disable.
+    temporal_window: 5
+    temporal_min_votes: 3
+    # Optional dilation after morphology, useful when objects fragment.
+    dilate_kernel_px: 0
 postprocess:
-  min_area_px: 800
-  polygon_epsilon_ratio: 0.01
+  min_area_px: 1500
+  polygon_epsilon_ratio: 0.015
   morph_kernel_px: 3
   # Chaikin corner-cutting iterations applied to every detected polygon.
   # 0 disables; 2 is the default and removes most contour jaggies. Each
@@ -51,13 +60,24 @@ postprocess:
   chaikin_iterations: 2
   # Per-vertex EMA blend factor used by the tracker for temporal polygon
   # smoothing. 1.0 = no smoothing (use raw detection); 0.0 = freeze first
-  # observation; 0.4 = noticeably calmer outline without visible lag.
-  polygon_ema_alpha: 0.4
+  # observation; 0.2 = strongly damped outline that still tracks real
+  # motion within ~5 frames.
+  polygon_ema_alpha: 0.2
   # Number of evenly-spaced points used to resample polygons before EMA.
   # Larger = smoother edges, slightly more CPU.
   polygon_resample_points: 64
-  object_activation_frames: 2
-  object_lost_grace_frames: 5
+  # Stability gate (Phase 4). When the centroid jump is below
+  # `stability_centroid_px` AND the area change is within
+  # `stability_area_ratio`, the EMA alpha is multiplied by
+  # `stability_quiet_alpha_scale` so a stationary object's outline holds
+  # absolutely still rather than rippling.
+  stability_centroid_px: 6.0
+  stability_area_ratio: 0.10
+  stability_quiet_alpha_scale: 0.25
+  # Number of consecutive frames a detection must survive before it
+  # becomes an active track (raised in Phase 4 to drop transient blobs).
+  object_activation_frames: 3
+  object_lost_grace_frames: 8
 output:
   map_update_rate_hz: 30
   transport: "websocket"
